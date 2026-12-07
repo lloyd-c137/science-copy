@@ -164,6 +164,9 @@ def init_db(path, demo=True):
         if 'research_session_id' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN research_session_id TEXT')
         if 'boundary_message_id' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN boundary_message_id TEXT')
         if 'boundary_ordinal' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN boundary_ordinal INTEGER')
+        if 'closed_at' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN closed_at REAL')
+        if 'candidate_message_id' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN candidate_message_id TEXT')
+        if 'candidate_ordinal' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN candidate_ordinal INTEGER')
         request_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_requests)')}
         if 'boundary_message_id' not in request_columns: c.execute('ALTER TABLE agent_sync_requests ADD COLUMN boundary_message_id TEXT')
         if 'boundary_ordinal' not in request_columns: c.execute('ALTER TABLE agent_sync_requests ADD COLUMN boundary_ordinal INTEGER')
@@ -178,12 +181,36 @@ def init_db(path, demo=True):
             branch_id=COALESCE(branch_id,(SELECT branch_id FROM agent_sync_grants WHERE id=grant_id)),
             stage_instance_id=COALESCE(stage_instance_id,(SELECT stage_instance_id FROM agent_sync_grants WHERE id=grant_id)),
             research_session_id=COALESCE(research_session_id,(SELECT research_session_id FROM agent_sync_grants WHERE id=grant_id))''')
-        # Freeze pre-upgrade grants at their last already archived message. Never
-        # infer permission to append later messages to a historic research scope.
+        # An active grant's original approval-time boundary was only a snapshot,
+        # not its lifetime scope. Keep that boundary only for grants whose
+        # research context has already ended; active grants now use a server
+        # receipt cursor and acquire a final boundary only on close.
         c.execute('''UPDATE agent_sync_grants SET
             boundary_ordinal=(SELECT MAX(ordinal) FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id),
             boundary_message_id=(SELECT message_id FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id ORDER BY ordinal DESC,message_id LIMIT 1)
             WHERE boundary_ordinal IS NULL AND EXISTS(SELECT 1 FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id)''')
+        c.execute('''UPDATE agent_sync_grants SET boundary_ordinal=NULL,boundary_message_id=NULL
+            WHERE closed_at IS NULL AND EXISTS(SELECT 1 FROM v2_branches b WHERE b.id=agent_sync_grants.branch_id
+            AND b.project=agent_sync_grants.project_id AND b.status='ACTIVE'
+            AND b.current_stage=(SELECT stage FROM v2_stage_instances si WHERE si.id=agent_sync_grants.stage_instance_id AND si.branch=b.id))''')
+        c.execute('''UPDATE agent_sync_grants SET closed_at=granted
+            WHERE closed_at IS NULL
+            AND NOT EXISTS(SELECT 1 FROM v2_branches b WHERE b.id=agent_sync_grants.branch_id
+            AND b.project=agent_sync_grants.project_id AND b.status='ACTIVE'
+            AND b.current_stage=(SELECT stage FROM v2_stage_instances si WHERE si.id=agent_sync_grants.stage_instance_id AND si.branch=b.id))''')
+
+def close_sync_grants(conn, *, branch_id, stage_instance_id=None):
+    """Close sync at the last server-acknowledged message when scope ends."""
+    where = "branch_id=? AND closed_at IS NULL"
+    params = [branch_id]
+    if stage_instance_id:
+        where += " AND stage_instance_id=?"
+        params.append(stage_instance_id)
+    now = time.time()
+    conn.execute(f'''UPDATE agent_sync_grants SET
+        boundary_ordinal=COALESCE((SELECT MAX(ordinal) FROM agent_sync_messages m WHERE m.grant_id=agent_sync_grants.id),-1),
+        boundary_message_id=(SELECT message_id FROM agent_sync_messages m WHERE m.grant_id=agent_sync_grants.id ORDER BY ordinal DESC,message_id LIMIT 1),
+        closed_at=? WHERE {where}''', [now, *params])
 
 def public_user(row):
     return {k:row[k] for k in ("id","name","role","username")}
@@ -464,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","same-origin")
+        if getattr(self.server,'agent_origin','').startswith('https://'):
+            self.send_header("Strict-Transport-Security","max-age=31536000")
         for key,value in (headers or {}).items():
             self.send_header(key,value)
         self.end_headers()
@@ -541,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self,c,path,b,is_post):
         user=self.get_user(c)
-        if path in ('/api/agent/conversation-sync/register','/api/agent/conversation-sync/grants','/api/agent/conversation-sync/upload'):
+        if path in ('/api/agent/conversation-sync/register','/api/agent/conversation-sync/grants','/api/agent/conversation-sync/upload','/api/agent/conversation-sync/finalize'):
             auth=self.headers.get('Authorization','')
             raw=auth[7:] if auth.startswith('Bearer ') else ''
             credential=c.execute("SELECT sc.agent_id,sc.user_id,a.revoked AS agent_revoked,x.enabled,u.role FROM agent_sync_credentials sc JOIN agent_identities a ON a.id=sc.agent_id JOIN v2_user_status x ON x.user=sc.user_id JOIN users u ON u.id=sc.user_id WHERE sc.token_hash=? AND sc.revoked IS NULL",(hashlib.sha256(raw.encode()).hexdigest(),)).fetchone() if raw else None
@@ -551,17 +580,11 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith('/register') and is_post:
                 thread=clean(b.get('thread_id'))
                 if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',thread): raise Problem(422,'Codex 会话 ID 无效。')
-                boundary_id=b.get('boundary_message_id'); boundary_ordinal=b.get('boundary_ordinal')
-                if not isinstance(boundary_id,str) or not 1<=len(boundary_id)<=256 or type(boundary_ordinal) is not int or boundary_ordinal<0:
-                    raise Problem(422,'Codex 会话必须提供可见对话的最后消息 ID 和顺序边界；无法识别时请开启新教学 Thread。')
                 existing=c.execute('''SELECT agent_id FROM agent_sync_requests WHERE thread_id=? UNION SELECT agent_id FROM agent_sync_grants WHERE thread_id=? LIMIT 1''',(thread,thread)).fetchone()
                 if existing and existing['agent_id']!=aid:
                     raise Problem(409,'此 Codex Thread 已归属其他 Agent；请开启新的教学 Thread。')
                 rid='SR'+hashlib.sha256((aid+'\0'+thread).encode()).hexdigest()[:32]
-                c.execute("INSERT OR IGNORE INTO agent_sync_requests(id,agent_id,user_id,thread_id,created,status,boundary_message_id,boundary_ordinal) VALUES(?,?,?,?,?,'PENDING',?,?)",(rid,aid,owner,thread,time.time(),boundary_id,boundary_ordinal))
-                # Pre-upgrade pending requests had no frozen range. Give them a
-                # boundary once, at the next explicit user opt-in, then keep it.
-                c.execute('UPDATE agent_sync_requests SET boundary_message_id=?,boundary_ordinal=? WHERE id=? AND status=\'PENDING\' AND boundary_ordinal IS NULL',(boundary_id,boundary_ordinal,rid))
+                c.execute("INSERT OR IGNORE INTO agent_sync_requests(id,agent_id,user_id,thread_id,created,status) VALUES(?,?,?,?,?,'PENDING')",(rid,aid,owner,thread,time.time()))
                 request_row=c.execute('SELECT status FROM agent_sync_requests WHERE id=?',(rid,)).fetchone()
                 if request_row['status']=='REJECTED': raise Problem(403,'学生已拒绝此教学对话同步。')
                 if request_row['status']=='APPROVED':
@@ -569,17 +592,38 @@ class Handler(BaseHTTPRequestHandler):
                     if grant and grant['revoked'] is not None:
                         c.execute("UPDATE agent_sync_requests SET status='PENDING',created=? WHERE id=? AND status='APPROVED'",(time.time(),rid))
                         request_row={'status':'PENDING'}
-                detail=c.execute('SELECT boundary_message_id,boundary_ordinal,project_id,branch_id,stage_instance_id FROM agent_sync_requests WHERE id=?',(rid,)).fetchone()
+                detail=c.execute('SELECT project_id,branch_id,stage_instance_id FROM agent_sync_requests WHERE id=?',(rid,)).fetchone()
                 return {'request_id':rid,'status':request_row['status'],**dict(detail)}
             if path.endswith('/grants') and not is_post:
-                grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,research_session_id,boundary_message_id,boundary_ordinal,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? AND revoked IS NULL ORDER BY granted DESC",(aid,))]
+                grants=[dict(r) for r in c.execute("SELECT g.id,g.thread_id,g.project_id,g.branch_id,g.stage_instance_id,g.research_session_id,g.boundary_message_id,g.boundary_ordinal,g.closed_at,g.candidate_message_id,g.candidate_ordinal,g.last_sync,g.synced_count,g.revoked,COALESCE((SELECT MAX(ordinal) FROM agent_sync_messages m WHERE m.grant_id=g.id),-1) AS last_ordinal FROM agent_sync_grants g WHERE g.agent_id=? AND g.revoked IS NULL ORDER BY g.granted DESC",(aid,))]
                 return {'grants':grants}
+            if path.endswith('/finalize') and is_post:
+                thread=clean(b.get('thread_id')); mid=b.get('boundary_message_id'); ordinal=b.get('boundary_ordinal')
+                if (not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',thread) or not isinstance(mid,str) or not 1<=len(mid)<=256 or type(ordinal) is not int or ordinal<0):
+                    raise Problem(422,'会话结束边界无效。')
+                grant=c.execute("SELECT * FROM agent_sync_grants WHERE agent_id=? AND user_id=? AND thread_id=? AND revoked IS NULL",(aid,owner,thread)).fetchone()
+                if not grant: raise Problem(403,'此 Codex Thread 没有有效同步授权。')
+                if grant['closed_at'] is None:
+                    scope=c.execute("SELECT b.status,b.current_stage,si.stage FROM v2_branches b JOIN v2_stage_instances si ON si.id=? AND si.branch=b.id WHERE b.id=? AND b.project=?",(grant['stage_instance_id'],grant['branch_id'],grant['project_id'])).fetchone()
+                    if not scope or scope['status']!='ACTIVE' or scope['current_stage']!=scope['stage']:
+                        raise Problem(409,'研究阶段已结束；请在网页明确确认需要补传的历史范围。')
+                    cursor=c.execute('SELECT message_id,ordinal FROM agent_sync_messages WHERE grant_id=? ORDER BY ordinal DESC LIMIT 1',(grant['id'],)).fetchone()
+                    cursor_ordinal=cursor['ordinal'] if cursor else -1
+                    if ordinal!=cursor_ordinal or (cursor and mid!=cursor['message_id']) or (not cursor and ordinal!=-1):
+                        raise Problem(409,'先同步服务端已收到的消息，再结束教学会话。')
+                    c.execute('UPDATE agent_sync_grants SET boundary_message_id=?,boundary_ordinal=?,closed_at=? WHERE id=? AND closed_at IS NULL',(mid if cursor else None,ordinal,time.time(),grant['id']))
+                    return {'status':'closed','boundary_ordinal':ordinal}
+                current=grant['boundary_ordinal'] if grant['boundary_ordinal'] is not None else -1
+                if ordinal<=current:
+                    return {'status':'already_covered','boundary_ordinal':current}
+                c.execute('UPDATE agent_sync_grants SET candidate_message_id=?,candidate_ordinal=? WHERE id=? AND revoked IS NULL',(mid,ordinal,grant['id']))
+                return {'status':'confirmation_required','boundary_ordinal':ordinal}
             if path.endswith('/upload') and is_post:
                 thread=clean(b.get('thread_id'));messages=b.get('messages')
                 if not isinstance(messages,list) or len(messages)>2000: raise Problem(422,'同步消息列表无效。')
                 grant=c.execute("""SELECT g.*,a.revoked AS agent_revoked,x.enabled,u.role,rs.agent_id AS rs_agent,rs.user_id AS rs_user,
                     rs.project_id AS rs_project,rs.branch_id AS rs_branch,rs.stage_instance_id AS rs_stage,
-                    p.student AS project_student,vas.student AS assigned_student
+                    p.student AS project_student,vas.student AS assigned_student,b.status AS branch_status,b.current_stage,si.stage AS bound_stage
                     FROM agent_sync_grants g JOIN v2_branches b ON b.id=g.branch_id AND b.project=g.project_id
                     JOIN v2_stage_instances si ON si.id=g.stage_instance_id AND si.branch=g.branch_id
                     JOIN agent_identities a ON a.id=g.agent_id JOIN v2_user_status x ON x.user=g.user_id
@@ -590,23 +634,31 @@ class Handler(BaseHTTPRequestHandler):
                 if (not grant or grant['agent_revoked'] or not grant['enabled'] or grant['role']!='student' or
                     grant['project_student']!=owner or grant['assigned_student']!=owner or grant['rs_agent']!=aid or
                     grant['rs_user']!=owner or grant['rs_project']!=grant['project_id'] or
-                    grant['rs_branch']!=grant['branch_id'] or grant['rs_stage']!=grant['stage_instance_id'] or
-                    not grant['boundary_message_id'] or grant['boundary_ordinal'] is None):
+                    grant['rs_branch']!=grant['branch_id'] or grant['rs_stage']!=grant['stage_instance_id']):
                     raise Problem(403,'此 Codex Thread 没有有效、明确范围的学生同步授权。')
+                active=(grant['branch_status']=='ACTIVE' and grant['current_stage']==grant['bound_stage'])
+                if grant['closed_at'] is None and not active:
+                    raise Problem(409,'此研究阶段已结束；请在网页明确确认需要补传的历史范围。')
                 before=c.total_changes
+                cursor_row=c.execute('SELECT MAX(ordinal) AS ordinal FROM agent_sync_messages WHERE grant_id=?',(grant['id'],)).fetchone()
+                cursor=cursor_row['ordinal'] if cursor_row['ordinal'] is not None else -1
                 for ordinal,message in enumerate(messages):
                     if not isinstance(message,dict): raise Problem(422,'消息格式无效。')
                     mid,role,text,time_value=(message.get(k) for k in ('id','role','text','time'))
                     ordinal=message.get('ordinal')
                     if not isinstance(mid,str) or not 1<=len(mid)<=256 or role not in ('user','assistant') or not isinstance(text,str) or not text.strip() or len(text)>100000 or not isinstance(time_value,str) or len(time_value)>64 or type(ordinal) is not int or ordinal<0:
                         raise Problem(422,'同步消息只允许真实可见的用户和最终助理文本、消息 ID 与时间。')
-                    if ordinal>grant['boundary_ordinal'] or (ordinal==grant['boundary_ordinal'] and mid!=grant['boundary_message_id']):
-                        raise Problem(409,'消息超出此 Thread 首次授权时的历史边界；请为新研究阶段开启新的教学 Thread。')
+                    if grant['closed_at'] is not None and (grant['boundary_ordinal'] is None or ordinal>grant['boundary_ordinal'] or
+                        (ordinal==grant['boundary_ordinal'] and mid!=grant['boundary_message_id'])):
+                        raise Problem(409,'消息超出已确认的教学会话结束边界。')
                     same_order=c.execute('SELECT message_id FROM agent_sync_messages WHERE grant_id=? AND ordinal=?',(grant['id'],ordinal)).fetchone()
-                    same_id=c.execute('SELECT ordinal FROM agent_sync_messages WHERE grant_id=? AND message_id=?',(grant['id'],mid)).fetchone()
-                    if (same_order and same_order['message_id']!=mid) or (same_id and same_id['ordinal']!=ordinal):
+                    same_id=c.execute('SELECT ordinal,role,text,source_time FROM agent_sync_messages WHERE grant_id=? AND message_id=?',(grant['id'],mid)).fetchone()
+                    if ((same_order and same_order['message_id']!=mid) or (same_id and (same_id['ordinal']!=ordinal or same_id['role']!=role or same_id['text']!=text or same_id['source_time']!=time_value))):
                         raise Problem(409,'Codex 消息 ID 与原始顺序不一致，此 Thread 的历史归属保持不变。')
+                    if not same_id and ordinal!=cursor+1:
+                        raise Problem(409,'消息同步游标存在缺口，请从上次服务端回执继续补传。')
                     c.execute("INSERT OR IGNORE INTO agent_sync_messages(grant_id,message_id,role,text,source_time,ordinal,source,project_id,branch_id,stage_instance_id,research_session_id) VALUES(?,?,?,?,?,?,'codex',?,?,?,?)",(grant['id'],mid,role,text,time_value,ordinal,grant['project_id'],grant['branch_id'],grant['stage_instance_id'],grant['research_session_id']))
+                    if not same_id: cursor=ordinal
                 added=c.total_changes-before
                 count=c.execute('SELECT COUNT(*) FROM agent_sync_messages WHERE grant_id=?',(grant['id'],)).fetchone()[0]
                 c.execute('UPDATE agent_sync_grants SET last_sync=?,synced_count=? WHERE id=?',(time.time(),count,grant['id']))
@@ -663,8 +715,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.agent_access or user['role']!='student': raise Problem(403,'请由学生本人登录后查看对话同步授权。')
             aid=sync_status_match[1]
             if not c.execute('SELECT 1 FROM agent_identities WHERE id=? AND user_id=?',(aid,user['id'])).fetchone(): raise Problem(404,'找不到此 Agent。')
-            pending=[dict(r) for r in c.execute("SELECT id,thread_id,created,project_id,branch_id,stage_instance_id,boundary_message_id,boundary_ordinal FROM agent_sync_requests WHERE agent_id=? AND status='PENDING' ORDER BY created",(aid,))]
-            grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,boundary_message_id,boundary_ordinal,granted,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? ORDER BY granted DESC",(aid,))]
+            pending=[dict(r) for r in c.execute("SELECT id,thread_id,created,project_id,branch_id,stage_instance_id FROM agent_sync_requests WHERE agent_id=? AND status='PENDING' ORDER BY created",(aid,))]
+            grants=[dict(r) for r in c.execute("SELECT g.id,g.thread_id,g.project_id,g.branch_id,g.stage_instance_id,g.boundary_message_id,g.boundary_ordinal,g.closed_at,g.candidate_message_id,g.candidate_ordinal,g.granted,g.last_sync,g.synced_count,g.revoked,COALESCE((SELECT MAX(ordinal) FROM agent_sync_messages m WHERE m.grant_id=g.id),-1) AS last_ordinal FROM agent_sync_grants g WHERE g.agent_id=? ORDER BY g.granted DESC",(aid,))]
             enabled=c.execute('SELECT 1 FROM agent_sync_credentials WHERE agent_id=? AND revoked IS NULL',(aid,)).fetchone()
             return {'enabled':bool(enabled),'pending':pending,'grants':grants}
         sync_credential_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-credential',path)
@@ -691,8 +743,6 @@ class Handler(BaseHTTPRequestHandler):
             request_row=c.execute("SELECT * FROM agent_sync_requests WHERE id=? AND agent_id=? AND user_id=? AND status='PENDING'",(rid,aid,user['id'])).fetchone()
             if not request_row: raise Problem(404,'找不到待授权的 Codex 会话。')
             pid,bid,iid=(clean(b.get(k)) for k in ('project_id','branch_id','stage_instance_id'))
-            if not request_row['boundary_message_id'] or request_row['boundary_ordinal'] is None:
-                raise Problem(409,'此请求缺少明确的历史消息边界，请在 Codex 开启新的教学 Thread 后重新登记。')
             owned=c.execute("SELECT 1 FROM projects p JOIN v2_activity_students x ON x.activity=p.activity AND x.student=p.student WHERE p.id=? AND p.student=?",(pid,user['id'])).fetchone()
             branch=c.execute("SELECT * FROM v2_branches WHERE id=? AND project=?",(bid,pid)).fetchone()
             instance=c.execute("SELECT * FROM v2_stage_instances WHERE id=? AND branch=?",(iid,bid)).fetchone()
@@ -705,8 +755,6 @@ class Handler(BaseHTTPRequestHandler):
                 if prior['revoked'] is None: raise Problem(409,'此 Codex 会话已经处于同步授权状态。')
                 if (prior['project_id'],prior['branch_id'],prior['stage_instance_id'])!=(pid,bid,iid):
                     raise Problem(409,'恢复授权只能沿用原项目、分支和阶段；请为新研究上下文开启新的教学 Thread。')
-                if (prior['boundary_message_id'],prior['boundary_ordinal'])!=(request_row['boundary_message_id'],request_row['boundary_ordinal']):
-                    raise Problem(409,'恢复授权不得扩大原 Thread 的历史消息范围。')
                 if (request_row['project_id'],request_row['branch_id'],request_row['stage_instance_id'])!=(pid,bid,iid):
                     raise Problem(409,'恢复授权请求与原研究归属不一致。')
                 gid=prior['id'];sid=prior['research_session_id']
@@ -714,13 +762,33 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 conflict=c.execute('SELECT 1 FROM agent_sync_requests WHERE thread_id=? AND agent_id<>? LIMIT 1',(request_row['thread_id'],aid)).fetchone()
                 if conflict: raise Problem(409,'此 Codex Thread 已登记给其他 Agent；请开启新的教学 Thread。')
+                if branch['status']!='ACTIVE' or branch['current_stage']!=instance['stage'] or instance['status']!='IN_PROGRESS':
+                    raise Problem(409,'新教学会话必须绑定当前活动分支的进行中阶段。')
                 if request_row['project_id'] and (request_row['project_id'],request_row['branch_id'],request_row['stage_instance_id'])!=(pid,bid,iid):
                     raise Problem(409,'此 Codex Thread 的研究归属已冻结；请为新研究上下文开启新的教学 Thread。')
                 sid='RS'+secrets.token_urlsafe(24);gid='SG'+secrets.token_hex(18)
                 c.execute("INSERT INTO research_sessions(id,agent_id,user_id,project_id,branch_id,stage_instance_id,created,last_used) VALUES(?,?,?,?,?,?,?,?)",(sid,aid,user['id'],pid,bid,iid,stamp,stamp))
-                c.execute("INSERT INTO agent_sync_grants(id,agent_id,user_id,project_id,branch_id,stage_instance_id,thread_id,granted,research_session_id,boundary_message_id,boundary_ordinal) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(gid,aid,user['id'],pid,bid,iid,request_row['thread_id'],stamp,sid,request_row['boundary_message_id'],request_row['boundary_ordinal']))
+                c.execute("INSERT INTO agent_sync_grants(id,agent_id,user_id,project_id,branch_id,stage_instance_id,thread_id,granted,research_session_id) VALUES(?,?,?,?,?,?,?,?,?)",(gid,aid,user['id'],pid,bid,iid,request_row['thread_id'],stamp,sid))
             c.execute("UPDATE agent_sync_requests SET status='APPROVED',project_id=?,branch_id=?,stage_instance_id=? WHERE id=? AND status='PENDING'",(pid,bid,iid,rid))
             return {'id':gid,'thread_id':request_row['thread_id'],'project_id':pid,'branch_id':bid,'stage_instance_id':iid,'research_session_id':sid,'approved':True}
+        sync_boundary_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-grants/([A-Za-z0-9_-]+)/confirm-boundary',path)
+        if sync_boundary_match and is_post:
+            if self.agent_access or user['role']!='student': raise Problem(403,'只有学生本人可以确认历史对话补传范围。')
+            aid,gid=sync_boundary_match.groups()
+            grant=c.execute("SELECT * FROM agent_sync_grants WHERE id=? AND agent_id=? AND user_id=? AND revoked IS NULL",(gid,aid,user['id'])).fetchone()
+            if not grant or not grant['closed_at'] or grant['candidate_ordinal'] is None:
+                raise Problem(409,'没有待确认的历史对话范围。')
+            if grant['boundary_ordinal'] is not None and grant['candidate_ordinal']<=grant['boundary_ordinal']:
+                raise Problem(409,'待确认范围没有新增消息。')
+            c.execute('UPDATE agent_sync_grants SET boundary_message_id=candidate_message_id,boundary_ordinal=candidate_ordinal,candidate_message_id=NULL,candidate_ordinal=NULL WHERE id=? AND revoked IS NULL',(gid,))
+            return {'id':gid,'confirmed':True,'boundary_ordinal':grant['candidate_ordinal']}
+        sync_boundary_discard_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-grants/([A-Za-z0-9_-]+)/discard-boundary',path)
+        if sync_boundary_discard_match and is_post:
+            if self.agent_access or user['role']!='student': raise Problem(403,'只有学生本人可以处理历史对话范围。')
+            aid,gid=sync_boundary_discard_match.groups()
+            changed=c.execute('UPDATE agent_sync_grants SET candidate_message_id=NULL,candidate_ordinal=NULL WHERE id=? AND agent_id=? AND user_id=? AND revoked IS NULL AND closed_at IS NOT NULL AND candidate_ordinal IS NOT NULL',(gid,aid,user['id']))
+            if changed.rowcount!=1: raise Problem(409,'没有待处理的历史对话范围。')
+            return {'id':gid,'discarded':True}
         sync_reject_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-requests/([A-Za-z0-9_-]+)/reject',path)
         if sync_reject_match and is_post:
             if self.agent_access or user['role']!='student': raise Problem(403,'只有学生本人可以拒绝对话同步。')
@@ -791,6 +859,11 @@ class Handler(BaseHTTPRequestHandler):
                     agent_id=self.agent_access['agent_id'] if self.agent_access else None,
                     research_session_id=agent_scope['id'] if agent_scope else None)
                 if result is not None:
+                    review_match=re.fullmatch(r'/api/v2/review-requests/([A-Za-z0-9_-]+)',path)
+                    if is_post and review_match and isinstance(result,dict) and result.get('status')=='APPROVED':
+                        request_row=c.execute('SELECT kind,branch,source_instance FROM v2_review_requests WHERE id=? AND status=\'APPROVED\'',(review_match[1],)).fetchone()
+                        if request_row and request_row['kind'] in ('STAGE_ADVANCE','STAGE_ROLLBACK'):
+                            close_sync_grants(c,branch_id=request_row['branch'],stage_instance_id=request_row['source_instance'] if request_row['kind']=='STAGE_ADVANCE' else None)
                     if agent_scope and path.endswith('/context') and isinstance(result,dict) and isinstance(result.get('branches'),list):
                         result['branches']=[item for item in result['branches'] if item.get('id')==agent_scope['branch_id']]
                         result['active_branch']=next((item for item in result['branches'] if item.get('status')=='ACTIVE'),None)

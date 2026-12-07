@@ -47,8 +47,8 @@ Codex MCP 配置仅保存 OAuth 客户端凭据，由 Codex 自身管理 OAuth t
 Remote MCP 连接本身不需要本地组件。若学生要把 Codex 中的可见教学对话同步到项目 Archive Journal：
 
 1. 学生在网站 `manage.html` → **Agent Connections** → **单独启用 Codex 对话同步**。这会生成一个仅能登记 Codex 会话、且在学生逐个批准前不能上传消息的一次性令牌。
-2. 学生按页面给出的官方地址安装两个小型 Python 标准库 Hook 文件并把 `SessionStart` 与 `Stop` command hook 合并到 `$CODEX_HOME/hooks.json`；保留已有 Hook。Codex 官方 Hook 提供 `session_id` 和 `transcript_path`。
+2. 学生按页面给出的官方地址安装两个小型 Python 标准库 Hook 文件并把 `SessionStart`、`Stop` 与 `SessionEnd` command hook 合并到 `$CODEX_HOME/hooks.json`；保留已有 Hook。Codex Hook 提供 `session_id` 和 `transcript_path`，该路径仅按已登记 Thread 读取。
 3. 只在希望同步的教学对话中，学生主动发送单独一行 `开题手记同步授权`。`Stop` Hook 仅登记该会话 ID；学生回网站选择项目、活动分支及当前阶段并逐个批准后，Hook 才读取该 transcript 中真实可见的用户消息和最终助理回复。原始 Codex message ID、时间与顺序用于同步和去重。系统指令、工具调用、工具输出、隐藏推理和其他会话不会上传。
-4. Hook 使用 Codex 本地 transcript 作为离线来源；每次 Codex 会话开始时只扫描服务端已批准的 thread ID，上传失败会在之后再次尝试。服务端按 message ID 去重。学生可以单独撤销一条对话、全部对话同步令牌或整个 Agent 授权。
+4. Hook 使用 Codex 本地 transcript 作为离线来源，只处理当前 Hook 事件对应的已登记 Thread；服务端回执游标让 Stop 仅上传新消息，上传失败会在之后重试。会话结束或研究阶段结束后，服务端固定已确认消息边界；阶段结束后发现的离线消息范围先显示给学生，只有学生在网页确认后才会补传到原项目、分支和阶段。服务端按 message ID 去重并拒绝内容或顺序变更。学生可以单独撤销一条对话、全部对话同步令牌或整个 Agent 授权。
 
 同步令牌只写入学生本机权限受限的 `$CODEX_HOME/science-copy-sync.json`，不交给 Agent、Codex 对话、仓库或 shell 参数。若本机 Python 3 不可用，跳过同步组件仍可正常使用 Remote MCP；不要改用旧 ZIP、三位连接码或 stdio Bridge。

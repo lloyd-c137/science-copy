@@ -246,8 +246,11 @@ class AgentConnection(unittest.TestCase):
                     {"id": "visible-assistant-1", "role": "assistant", "text": "我们先区分观察和解释。", "time": "2026-12-07T10:00:04Z", "ordinal": 1},
                     {"id": "visible-user-2", "role": "user", "text": "这是阶段结束前补充的观察。", "time": "2026-12-07T10:01:00Z", "ordinal": 2},
                     {"id": "visible-assistant-2", "role": "assistant", "text": "保留在原阶段历史中。", "time": "2026-12-07T10:01:04Z", "ordinal": 3}]
-        registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={
-            "thread_id":thread_id,"boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
+        messages.extend({"id":f"visible-{i}","role":"user" if i%2==0 else "assistant","text":f"已授权教学消息 {i}",
+            "time":f"2026-12-07T10:02:{i:02d}Z","ordinal":i} for i in range(4,10))
+        offline_messages=[{"id":f"offline-{i}","role":"user" if i%2==0 else "assistant","text":f"离线教学消息 {i}",
+            "time":f"2026-12-07T10:03:{i:02d}Z","ordinal":i} for i in range(10,12)]
+        registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id":thread_id})
         self.assertEqual("PENDING", self.json_body(registration)["status"])
         denied_upload = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
                                      body={"thread_id": thread_id, "messages": messages})
@@ -257,8 +260,7 @@ class AgentConnection(unittest.TestCase):
         with closing(server.connect(self.db)) as conn, conn:
             conn.execute("INSERT INTO agent_identities(id,user_id,client_id,name,created) VALUES(?,?,?,?,?)",(other_agent,"U2",client_id,"Second fixture agent",time.time()))
             conn.execute("INSERT INTO agent_sync_credentials(id,agent_id,user_id,token_hash,created) VALUES(?,?,?,?,?)",("SC"+secrets.token_hex(18),other_agent,"U2",hashlib.sha256(other_sync_token.encode()).hexdigest(),time.time()))
-        cross_agent=self.request("POST","/api/agent/conversation-sync/register",headers={"Authorization":"Bearer "+other_sync_token},body={
-            "thread_id":thread_id,"boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
+        cross_agent=self.request("POST","/api/agent/conversation-sync/register",headers={"Authorization":"Bearer "+other_sync_token},body={"thread_id":thread_id})
         self.assertEqual(409,cross_agent[0])
         approval = self.request("POST", f"/api/agents/{agent_id}/sync-requests/{self.json_body(registration)['request_id']}/approve",
             headers={"Cookie": cookie}, body={"project_id": project, "branch_id": branch["id"], "stage_instance_id": current_stage["id"]})
@@ -266,9 +268,16 @@ class AgentConnection(unittest.TestCase):
         uploaded = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
                                 body={"thread_id": thread_id, "messages": messages[:2]})
         self.assertEqual({"status": "synced", "inserted": 2, "synced_messages": 2, "thread_id": thread_id}, self.json_body(uploaded))
+        tampered_message=dict(messages[0],text="伪造的历史改写")
+        tampered=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":[tampered_message]})
+        self.assertEqual(409,tampered[0],"an acknowledged message must be immutable")
+        continued = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
+            body={"thread_id":thread_id,"messages":messages[2:10]})
+        self.assertEqual(200,continued[0],continued[2])
+        self.assertEqual(10,self.json_body(continued)["synced_messages"])
 
-        # Advance and roll back through the actual student/teacher routes, archiving
-        # the original branch before delivering the final two in-range messages.
+        # Teacher approval closes continuous sync at the last server receipt.
         student_advance=self.request("POST",f"/api/v2/projects/{project}/requests",headers={"Cookie":cookie},body={
             "kind":"STAGE_ADVANCE","branch_id":branch["id"],"reflection":"合成验收：确认原阶段记录已完成。"})
         self.assertEqual(200,student_advance[0],student_advance[2])
@@ -287,12 +296,23 @@ class AgentConnection(unittest.TestCase):
         old_write=self.request("POST",f"/api/v2/branches/{branch['id']}/worksheets",headers={**auth_header,"X-Research-Session":research_session["id"]},body={})
         self.assertIn(old_write[0],(403,409))
         delayed_upload=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
-            body={"thread_id":thread_id,"messages":messages[2:]})
+            body={"thread_id":thread_id,"messages":offline_messages})
+        self.assertEqual(409,delayed_upload[0])
+        candidate=self.request("POST","/api/agent/conversation-sync/finalize",headers=sync_headers,body={
+            "thread_id":thread_id,"boundary_message_id":offline_messages[-1]["id"],"boundary_ordinal":offline_messages[-1]["ordinal"]})
+        self.assertEqual("confirmation_required",self.json_body(candidate)["status"])
+        grant_id=self.json_body(approval)["id"]
+        agent_cannot_confirm=self.request("POST",f"/api/agents/{agent_id}/sync-grants/{grant_id}/confirm-boundary",headers=auth_header,body={})
+        self.assertEqual(403,agent_cannot_confirm[0],"only the student may confirm an offline history boundary")
+        confirmed=self.request("POST",f"/api/agents/{agent_id}/sync-grants/{grant_id}/confirm-boundary",headers={"Cookie":cookie},body={})
+        self.assertEqual(200,confirmed[0],confirmed[2])
+        delayed_upload=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":offline_messages})
         self.assertEqual(200,delayed_upload[0],delayed_upload[2])
         over_boundary=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
-            body={"thread_id":thread_id,"messages":[{"id":"later-stage-user","role":"user","text":"新阶段消息","time":"2026-12-07T10:02:00Z","ordinal":4}]})
+            body={"thread_id":thread_id,"messages":[{"id":"later-stage-user","role":"user","text":"新阶段消息","time":"2026-12-07T10:04:00Z","ordinal":12}]})
         self.assertEqual(409,over_boundary[0])
-        duplicate=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,body={"thread_id":thread_id,"messages":messages})
+        duplicate=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,body={"thread_id":thread_id,"messages":messages+offline_messages})
         self.assertEqual(0,self.json_body(duplicate)["inserted"])
 
         new_context, _ = mcp({"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"proposal_discover_research_context","arguments":{"project_id":project}}},transport_session)
@@ -304,7 +324,6 @@ class AgentConnection(unittest.TestCase):
         synced_archive = self.json_body(archive)
         self.assertIn("visible-user-1", json.dumps(synced_archive, ensure_ascii=False))
         self.assertIn('"source": "codex"', json.dumps(synced_archive, ensure_ascii=False))
-        grant_id = self.json_body(approval)["id"]
         revoked = self.request("POST", f"/api/agents/{agent_id}/sync-grants/{grant_id}/revoke", headers={"Cookie": cookie}, body={})
         self.assertEqual(200, revoked[0])
         after_revoke = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
@@ -313,8 +332,7 @@ class AgentConnection(unittest.TestCase):
         archived_after_revoke = self.request("GET", f"/api/projects/{project}/discussions?branch_id={branch['id']}",
             headers={**auth_header, "X-Research-Session": research_session["id"]})
         self.assertIn("visible-user-1", json.dumps(self.json_body(archived_after_revoke), ensure_ascii=False))
-        re_registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id": thread_id,
-            "boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
+        re_registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id": thread_id})
         self.assertEqual("PENDING", self.json_body(re_registration)["status"])
         changed_scope=self.request("POST",f"/api/agents/{agent_id}/sync-requests/{self.json_body(re_registration)['request_id']}/approve",headers={"Cookie":cookie},body={
             "project_id":project,"branch_id":active_after_rollback["id"],"stage_instance_id":active_after_rollback["stages"][0]["id"]})
@@ -323,7 +341,7 @@ class AgentConnection(unittest.TestCase):
             headers={"Cookie": cookie}, body={"project_id": project, "branch_id": branch["id"], "stage_instance_id": current_stage["id"]})
         self.assertEqual(grant_id, self.json_body(re_approval)["id"])
         duplicate_after_regrant = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
-                                               body={"thread_id": thread_id, "messages": messages})
+                                               body={"thread_id": thread_id, "messages": messages+offline_messages})
         self.assertEqual(0, self.json_body(duplicate_after_regrant)["inserted"])
         with closing(server.connect(self.db)) as conn, conn:
             conn.execute("UPDATE users SET role='teacher' WHERE id='U2'")
@@ -422,8 +440,7 @@ class CodexHookVisibility(unittest.TestCase):
             calls = []
             event = {"hook_event_name": "Stop", "session_id": thread, "transcript_path": str(transcript)}
             with patch.dict(os.environ, {"CODEX_HOME": str(home)}), patch("sys.stdin") as stdin, \
-                 patch.object(codex_sync_hook, "call", side_effect=lambda *args: calls.append(args)), \
-                 patch.object(codex_sync_hook, "sync_approved"):
+                 patch.object(codex_sync_hook, "call", side_effect=lambda *args: calls.append(args)):
                 for opt_in in (False, True):
                     calls.clear()
                     write_transcript(opt_in)
@@ -432,11 +449,25 @@ class CodexHookVisibility(unittest.TestCase):
                     registrations = [call for call in calls if call[2].endswith("/register")]
                     self.assertEqual(opt_in, bool(registrations))
                     if opt_in:
-                        self.assertEqual("assistant-1",registrations[0][3]["boundary_message_id"])
-                        self.assertEqual(1,registrations[0][3]["boundary_ordinal"])
+                        self.assertEqual({"thread_id":thread},registrations[0][3])
                     visible = codex_sync_hook.visible_messages(transcript, thread)
                     self.assertEqual(["user-1", "assistant-1"], [message["id"] for message in visible])
                     self.assertNotIn("hidden", json.dumps(visible))
+                calls.clear()
+                stdin.read=lambda:json.dumps({"hook_event_name":"SessionEnd","session_id":thread,"transcript_path":str(transcript),"reason":"other"})
+                self.assertEqual(0,codex_sync_hook.main())
+                finalizers=[call for call in calls if call[2].endswith('/finalize')]
+                self.assertEqual(1,len(finalizers))
+                self.assertEqual({"thread_id":thread,"boundary_message_id":"assistant-1","boundary_ordinal":1},finalizers[0][3])
+                sends=[]
+                grant={"thread_id":thread,"last_ordinal":0,"closed_at":None,"revoked":None}
+                self.assertEqual([0,1],[message["ordinal"] for message in visible])
+                self.assertTrue(transcript.is_file())
+                with patch.object(codex_sync_hook,"call",side_effect=lambda *args:{"grants":[grant]}), \
+                     patch.object(codex_sync_hook,"visible_messages",return_value=visible), \
+                     patch.object(codex_sync_hook,"upload_messages",side_effect=lambda *args:sends.append(args)):
+                    codex_sync_hook.sync_approved("https://research.example","t"*48,thread,str(transcript))
+                self.assertEqual(["assistant-1"],[m["id"] for m in sends[0][3]])
 
 
 if __name__ == "__main__":
