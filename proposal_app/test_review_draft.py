@@ -41,6 +41,7 @@ class ReviewDraftFlow(unittest.TestCase):
         self.api(self.path+'/review-draft',self.other,expect=404)
         with closing(server.connect(self.srv.db_path)) as c,c:
             c.execute("INSERT INTO users SELECT 'U9','teacher9','另一老师','teacher',salt,pw FROM users WHERE id='U1'")
+            c.execute("INSERT INTO v2_user_status(user,enabled,updated) VALUES('U9',1,'test')")
         outsider=self.login('teacher9')
         self.api(self.path+'/review-draft',outsider,body,404)
 
@@ -85,12 +86,11 @@ class ReviewDraftFlow(unittest.TestCase):
         for changes in ({'step':None},{'due':'bad'},{'value':''},{'decision':'unknown'}, {'project_version':True}):
             self.api(self.path+'/review-draft',self.teacher,dict(body,**changes),422)
         draft=self.api(self.path+'/review-draft',self.teacher,body)['draft']
-        published=self.api(self.path+'/review',self.teacher,dict(body,draft_revision=draft['revision'],version=body['project_version']))
+        self.api(self.path+'/review',self.teacher,dict(body,draft_revision=draft['revision'],version=body['project_version']),409)
         student=self.api(self.path,self.student)
-        self.assertEqual(student['review'],published['review'])
-        self.assertEqual(student['review']['deliverable'],body['deliverable'])
-        self.assertEqual(student['status'],'active')
-        self.assertIsNone(self.api(self.path+'/review-draft',self.teacher)['draft'])
+        self.assertIsNone(student['review'])
+        self.assertEqual(student['status'],'review')
+        self.assertIsNotNone(self.api(self.path+'/review-draft',self.teacher)['draft'])
 
     def test_review_launch_token_only_reads_target_and_writes_drafts(self):
         body=self.ready()
@@ -124,8 +124,8 @@ class ReviewDraftFlow(unittest.TestCase):
         self.api('/projects/'+other_pid+'/review-draft',token,body,403)
         manual=dict(body,version=body['project_version'])
         manual.pop('draft_revision')
-        self.api(self.path+'/review',self.teacher,manual)
-        self.api(self.path+'/review-coach',self.teacher,{},409)
+        self.api(self.path+'/review',self.teacher,manual,409)
+        self.assertEqual(self.api(self.path+'/review-coach',self.teacher,{})['status'],'running')
         current=self.api(self.path,self.student)
         self.api(self.path+'/reset',self.student,dict(version=current['version'],confirmed=True))
         # Deleting a project must never turn its scoped credential into a full teacher session.

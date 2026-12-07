@@ -1,10 +1,10 @@
 # 运行、打包与测试
 
-从[仓库首页](../README.md)启动本地演示。网站使用 Python 标准库与 SQLite。需要提取有文字层的 PDF 时，在所用 Python 环境安装 `python -m pip install -r proposal_app/requirements-pdf.txt`。
+从[仓库首页](../README.md)启动本地演示。网站使用 Python 标准库与 SQLite。打开 `/manage.html` 使用 v2 三角色工作台。数据库在服务启动时自动运行可重复的 v2 增量迁移；升级前先复制 SQLite 数据库文件并在临时副本上验证。旧阶段进度会保留为未验证历史，不会伪造教师审批。需要提取有文字层的 PDF 时，在所用 Python 环境安装 `python -m pip install -r proposal_app/requirements-pdf.txt`。
 
 ## 连接 Codex
 
-项目 v1.0 使用 Research Coach 插件 1.3.15。从仓库根目录构建站点所用的包，`--origin` 填师生电脑能访问的实际站点地址。本地试用可用以下命令。
+开题手记 v2.0 使用 Research Coach 插件 2.0.0。从仓库根目录构建站点所用的包，`--origin` 填师生电脑能访问的实际站点地址。本地试用可用以下命令。
 
 ```powershell
 python -B -m proposal_app.build_plugin_pilot --target macos --origin http://127.0.0.1:8767 --output deliverables/research-coach-macos-8767.zip
@@ -26,11 +26,12 @@ python -B proposal_app/classroom.py --db proposal_app/local_data/classroom.sqlit
 
 | 要维护的功能 | 文件 |
 | --- | --- |
-| 路由、会话和 SQLite | `server.py` |
+| 路由、会话、三角色授权和 SQLite 迁移 | `server.py`、`v2_platform.py` |
 | 阶段、教学语境和研究对象 | `workflow.py`、`teaching_context.py`、`research_service.py`、`research_store.py` |
 | 学生交接、固定稿及老师审阅 | `stage_handoff.py`、`stage_review.py`、`deliverables.py` |
 | 站点连接、MCP 与插件打包 | `plugin_site.py`、`pilot_client.py`、`coach_mcp.py`、`review_mcp.py`、`build_plugin_pilot.py` |
-| 网页 | `static/` |
+| 学生/教师/管理员工作台 | `static/manage.html`、`static/manage.js` |
+| 主研究网页 | `static/` |
 
 ## 运行回归
 

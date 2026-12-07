@@ -23,16 +23,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 APP_NAME = "proposal_coach"
 DEFAULT_SERVER = "http://127.0.0.1:8767"
 MAX_FILE = 12 * 1024 * 1024
-SKILL_DIR = Path(os.environ.get('PROPOSAL_SKILL_DIR', Path.home() / '.agents' / 'skills' / 'research-proposal-coach'))
-LESSONS = {
-    "coach": SKILL_DIR / "SKILL.md",
-    "yau": SKILL_DIR / "references" / "yau-review.md",
-    "yau_examples": SKILL_DIR / "references" / "yau-awarded-papers.md",
-    **{key:SKILL_DIR/'references'/filename for key,filename in {
-      'workflow':'workflow.md','search_evidence':'search-evidence.md',
-      'objects_recheck':'objects-recheck.md','research_types':'research-types.md',
-      'deliverable_defense':'deliverable-defense.md','retained_cases':'retained-cases.md'}.items()},
-}
+SKILL_DIR = Path(os.environ.get('PROPOSAL_SKILL_DIR', Path(__file__).resolve().parent.parent / 'skills' / 'research-proposal-coach'))
+LESSONS = {"coach": SKILL_DIR / "SKILL.md"}
 
 
 class ToolError(Exception):
@@ -214,7 +206,7 @@ def tool(name, description, properties=None, optional=()):
     if 'project_id' in properties:
         properties['stage_session']={"type":"string","description":"使用本会话开发者说明给出的固定阶段绑定编号，不使用其他阶段编号。"}
         optional.append('stage_session')
-    read_only = name in {"guide", "list_projects", "read_project", "pending", "read_pending", "discussions", "search_project_files", "read_project_file"}
+    read_only = name in {"guide", "list_projects", "read_project", "pending", "read_pending", "discussions", "search_project_files", "read_project_file", "get_context", "list_worksheets", "list_skills", "get_skill"}
     return {"name": "proposal_" + name, "description": description,
             "annotations": {"readOnlyHint": read_only}, "inputSchema": {
         "type": "object", "properties": properties, "additionalProperties": False,
@@ -236,7 +228,17 @@ TOOLS = [
     tool('read_project_file','只读项目索引或搜索结果给出的相对路径。省略limit使用默认长度；每次最多24000字符，按next_offset续读。支持文本、Word正文和可选PDF文字层（物理页定位，无OCR）。引用文件名、页号或行号。',
          {'project_id':PROJECT,'path':text_field('搜索返回的项目相对路径'),
           'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':24000}},['offset','limit']),
-    tool("guide", "读取当前科研开题辅导 Skill；表达参奖意向时可读取丘奖规则。",
+    tool('get_context','读取当前项目的研究分支、动态阶段和审批状态。只显示本人有权访问的内容。',{'project_id':PROJECT}),
+    tool('list_worksheets','读取分支中的 Worksheet 实例及当前数据。',{'project_id':PROJECT,'branch_id':text_field('get_context 返回的分支编号')}),
+    tool('create_worksheet','按当前阶段关联模板新建或修订 Worksheet。只记录实际信息；不代表阶段已完成。',{
+        'project_id':PROJECT,'branch_id':text_field('当前分支编号'),'stage_instance_id':text_field('当前阶段实例编号'),
+        'template_id':text_field('已关联的模板编号'),'worksheet_id':text_field('修订时传入现有编号'),'expected_revision':{'type':'integer','minimum':1},
+        'request_id':KEY,
+        'data':{'type':'object','description':'键为模板稳定字段 ID，值按模板 schema 填写'},'source_message_refs':{'type':'array','items':{'type':'string'}},
+    },['worksheet_id','expected_revision','source_message_refs']),
+    tool('list_skills','读取当前课题范围内、适用于现阶段的教学 Skill Registry 索引。',{'project_id':PROJECT}),
+    tool('get_skill','读取一个适用于当前项目的动态教学 Skill 当前版本。',{'project_id':PROJECT,'skill_id':text_field('list_skills 返回的 Skill 编号')}),
+    tool("guide", "读取连接与工具使用Bootstrap；具体教学内容请读取当前项目的Skill Registry。",
          {"guide": {"type": "string", "enum": list(LESSONS)}, 'known_hash': {'type':'string'}}, ["guide", 'known_hash']),
     tool("list_projects", "读取登录身份、可访问的项目和活动。"),
     tool("read_project", "读取不超过10000字符的接续包（不是全文）。包含版本、当前成果、导师摘要、未覆盖消息与本地索引；按需读取相关对象/契约，不能遍历展开全部资料。",
@@ -353,6 +355,28 @@ def run_tool(name, args, *, client=None):
                 return {'unchanged': True, 'guide': guide, 'hash': args['known_hash']}
         return lesson
     client = client or Client.load()
+    if name in ('proposal_get_context','proposal_list_worksheets','proposal_create_worksheet','proposal_list_skills','proposal_get_skill'):
+        project=args['project_id']; base='/api/v2/projects/'+quote(project,safe='')
+        if name!='proposal_get_context':
+            sessions=os.environ.get('PROPOSAL_STAGE_SESSIONS')
+            token=args.get('stage_session','')
+            if not sessions or not re.fullmatch(r'[0-9a-f]{32}',token):
+                raise ToolError('动态教学工具需要本会话的阶段绑定，请从项目工作台重新连接。')
+            try: binding=json.loads((Path(sessions)/(token+'.json')).read_text('utf-8'))
+            except (OSError,ValueError): raise ToolError('本会话阶段绑定已失效，请从项目工作台重新连接。')
+            if binding.get('project')!=project: raise ToolError('此阶段绑定不属于当前项目。')
+            if name in ('proposal_list_worksheets','proposal_create_worksheet'):
+                if args.get('branch_id')!=binding.get('branch_id'):
+                    raise ToolError('此会话只能访问其绑定的研究分支。')
+                if name=='proposal_create_worksheet' and args.get('stage_instance_id')!=binding.get('stage_instance_id'):
+                    raise ToolError('此会话只能在绑定的当前阶段填写 Worksheet。')
+        if name=='proposal_get_context': return client.request(base+'/context')
+        if name=='proposal_list_worksheets': return client.request('/api/v2/branches/'+quote(args['branch_id'],safe='')+'/worksheets')
+        if name=='proposal_create_worksheet':
+            return client.write('/api/v2/branches/'+quote(args['branch_id'],safe='')+'/worksheets',
+                {k:v for k,v in args.items() if k not in ('project_id','stage_session')})
+        if name=='proposal_list_skills': return client.request(base+'/branches/'+quote(binding['branch_id'],safe='')+'/skills')
+        if name=='proposal_get_skill': return client.request(base+'/branches/'+quote(binding['branch_id'],safe='')+'/skills/'+quote(args['skill_id'],safe=''))
     bound_stage = os.environ.get("PROPOSAL_STAGE")
     bound_cycle = int(os.environ.get("PROPOSAL_CYCLE", "1"))
     sessions=os.environ.get('PROPOSAL_STAGE_SESSIONS')
@@ -509,7 +533,7 @@ def dispatch(message, *, tools=TOOLS, runner=run_tool):
         versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
         offered = params.get("protocolVersion")
         result = {"protocolVersion": offered if offered in versions else versions[0],
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": APP_NAME, "version": "1.0.0"},
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": APP_NAME, "version": "2.0.0"},
                   "instructions": "优先使用已注入的辅导规则、阶段绑定和接续包；相同版本不重复读取。"
                   "缺少上下文时才读取，更新检查传known_hash。只保存实质增量；本人确认和提交不可代办。"}
     elif method == "ping":

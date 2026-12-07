@@ -110,17 +110,18 @@ class ServiceFlow(unittest.TestCase):
         self.api(self.path,self.other,expect=404)
         self.api(self.path+"/comments",self.other,{"text":"越权","step":1},404)
         p=self.api(self.path,self.student)
-        self.save(p,1,{"origin":"我昨天又迟到了"},expect=422)
-        self.save(p,1,{"origin":"两个路口等灯时间不同"},complete=True,confirmed=False,expect=422)
-        req=dict(workflow_version="tanyue-v1",requirement_version=p["activity"]["version"],step=1,data={"origin":"我昨天又迟到了"},complete=False,confirmed=False,version=1,request_id="once")
+        p=self.save(p,1,{"origin":"我昨天又迟到了"},complete=False,expect=200)
+        self.assertEqual(p['current_step'],1)
+        self.save(p,1,{"origin":"两个路口等灯时间不同"},complete=True,confirmed=False,expect=409)
+        req=dict(workflow_version="tanyue-v1",requirement_version=p["activity"]["version"],step=1,data={"origin":"我昨天又迟到了"},complete=False,confirmed=False,version=p['version'],request_id="once")
         a=self.api(self.path+"/progress",self.student,req)
         b=self.api(self.path+"/progress",self.student,req)
         self.assertEqual(a["result_id"],b["result_id"])
-        self.assertEqual(b["version"],2)
+        self.assertEqual(b["version"],p["version"]+1)
         self.api(self.path+"/progress",self.student,dict(req,request_id="other"),409)
         self.api(self.path+"/progress",self.student,dict(req,data={"origin":"另一件事"}),409)
         self.api("/activities/"+self.aid,self.teacher,dict(version=1,title="校园研究",requirements="新标准",deadline="2027-01-20"))
-        self.save(a,1,{"origin":"等待补查"},False,409)
+        self.save(p,1,{"origin":"等待补查"},False,409)
         old=self.api(self.path+"/versions/1",self.student)
         self.assertEqual(old["activity"]["requirements"],"解释本人的研究选择")
 
@@ -172,74 +173,30 @@ class ServiceFlow(unittest.TestCase):
         self.api("/files/"+file["id"],self.other,expect=404)
         self.assertEqual(self.api("/files/"+file["id"],self.teacher),b"x,y\n1,2")
         flow.card=p;flow.stage_e()
-        final=dict(version=flow.card['version'],requirement_version=1,request_id='final-submit',workflow_version='tanyue-v1',step=6,complete=True,confirmed=True,data={'summary':'核对固定稿'})
-        self.api(self.path+'/progress',self.student,final,403)
-        p=self.api(self.path+'/progress','cookie:'+self.student,final)
-        self.assertEqual(p['status'],'review')
-        submitted=p['submitted_deliverable']
-        b=dict(decision="supplement",value="有本班价值",feasibility="缺时刻",owner="学生",due="2027-01-10",deliverable="补充一项对照",step=5,version=p["version"])
-        self.api(self.path+"/review",self.student,b,403)
-        p=self.api(self.path+"/review",self.teacher,b)
-        self.assertEqual([s["status"] for s in p["steps"]],["complete"]*4+["active","pending"])
-        self.assertEqual(p['review']['deliverable_ref'],submitted)
-        flow.card=p;flow.deliverable();flow.defense();flow.progress(5,{'summary':'回应补证意见'});p=flow.progress(6)
-        self.assertNotEqual(p['submitted_deliverable']['id'],submitted['id'])
-        roster=next(x for x in self.api('/home',self.teacher)['projects'] if x['id']==p['id'])
-        self.assertEqual(roster['status'],'review');self.assertEqual(roster['review']['decision'],'supplement')
-        # A focused source supplement reopens B plus final preparation, preserving A/C/D.
-        p=self.api(self.path+'/review',self.teacher,dict(b,step=2,version=p['version']))
-        self.assertEqual([s['status'] for s in p['steps']],['complete','active','complete','complete','pending','pending'])
-        flow.card=p;flow.progress(2);self.assertEqual(flow.card['current_step'],5)
-        flow.deliverable();flow.defense();flow.progress(5);p=flow.progress(6)
-        self.api(self.path+"/review",self.teacher,dict(decision="approve",value="有价值",version=p['version']),422)
-        p=self.api(self.path+"/review",self.teacher,dict(b,decision="approve",version=p["version"],annual_acceptance="抽查数据",standard="对照完整"))
-        self.assertEqual(p["status"],"approved")
-        self.assertEqual(p['review']['deliverable_ref'],p['submitted_deliverable'])
+        flow.progress(6)
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        branch=state['branches'][0]
+        self.assertEqual('COMPLETED',branch['status'])
+        self.assertEqual('APPROVED',branch['stages'][-1]['status'])
+        self.api(self.path+'/review',self.teacher,{'decision':'approve'},409)
 
-    def test_all_stage_preflight_detects_completion_gaps(self):
-        from copy import deepcopy
-        from proposal_app import workflow
-        flow=ResearchHTTP(self);base=flow.ready()
-        base['_student_messages']=flow.messages
-        for stage in range(1,7):
-            with self.subTest(stage=stage):
-                self.assertTrue(workflow.review_readiness(base,stage)['confirmed'])
-                broken=deepcopy(base);broken['steps'][stage-1]['data'].pop('summary',None)
-                if stage in (5,6):
-                    self.assertTrue(workflow.review_readiness(broken,stage)['prepared'])
-                    continue
-                self.assertFalse(workflow.review_readiness(broken,stage)['prepared'])
-                with self.assertRaises(ValueError):workflow.validate_completion(broken,stage,broken['steps'][stage-1]['data'])
-        def fault(stage,edit):
-            broken=deepcopy(base);edit(broken)
-            self.assertFalse(workflow.review_readiness(broken,stage)['prepared'])
-            with self.assertRaises((ValueError,server.research_service.Conflict)):
-                workflow.validate_completion(broken,stage,broken['steps'][stage-1]['data'])
-        fault(1,lambda p:p['research'].update(objects=[o for o in p['research']['objects'] if o['kind']!='curiosity']))
-        fault(2,lambda p:p['research'].update(links=[l for l in p['research']['links'] if l['relation']!='groups_into']))
-        fault(3,lambda p:p['steps'][2]['data'].update(source_comparisons=p['steps'][2]['data']['source_comparisons'][:1]))
-        fault(3,lambda p:p['steps'][2]['data']['source_comparisons'][0].update(student_message_ref='not-a-student-message'))
-        fault(3,lambda p:p['research'].update(links=[l for l in p['research']['links'] if l['relation']!='explains']))
-        fault(4,lambda p:next(o for o in p['research']['objects'] if o['kind']=='check')['content'].pop('rq_alignment'))
-        fault(4,lambda p:next(o for o in p['research']['objects'] if o['kind']=='method').update(revision=999))
-        fault(5,lambda p:next(o for o in p['research']['objects'] if o['kind']=='defense')['content'].update(deliverable_ref={'id':'old','revision':1}))
-        fault(6,lambda p:p['steps'][4]['data'].update(deliverable_ref={'id':'old','revision':1}))
-        fault(6,lambda p:p['steps'][2].update(status='pending'))
-        # A complete relation proposal can be personally reviewed before completion.
-        pending=deepcopy(base);obj=next(o for o in pending['research']['objects'] if o['kind']=='problem')
-        link=next(l for l in pending['research']['links'] if l['relation']=='groups_into');link['status']='draft'
-        pending['quality']['records'].append(dict(id='pending-link',kind='proposal',status='pending',target_object_id=obj['id'],expected_revision=obj['revision'],requirement_version=pending['activity']['version'],content_patch={'set':{},'remove':[]},relation_changes={'activate_draft_ids':[link['id']]},relation_baselines={link['id']:deepcopy(link)}))
-        before=deepcopy(pending);result=workflow.review_readiness(pending,2)
-        self.assertTrue(result['prepared']);self.assertFalse(result['confirmed']);self.assertEqual(pending,before)
-        pending['quality']['records'][-1]['expected_revision']=999
-        self.assertFalse(workflow.review_readiness(pending,2)['prepared'])
+    def test_workflow_requires_student_reflection_and_teacher_review_only(self):
+        flow=ResearchHTTP(self)
+        request_path=f"/v2/projects/{self.pid}/requests"
+        self.api(request_path,'cookie:'+self.student,{'kind':'STAGE_ADVANCE','branch_id':flow.t.api(f"/v2/projects/{self.pid}/context",self.student)['active_branch']['id'],'reflection':''},422)
+        flow.progress(1,{'summary':'仅用于推进状态的合成反思'})
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        branch=state['active_branch']
+        self.assertEqual('APPROVED',next(s['status'] for s in branch['stages'] if s['stage']==f"{self.aid}-A"))
+        self.assertEqual(f"{self.aid}-B",branch['current_stage'])
 
     def test_review_preparation_and_personal_confirmation(self):
         flow=ResearchHTTP(self)
         flow.write('research-objects',{'objects':[dict(id='question',kind='question',expected_revision=0,content=dict(wording='怎样避免误解？',question_type='open',importance='保留原意'))]})
         self.assertFalse(flow.card['research']['review_readiness']['prepared'])
-        failure=flow.write('progress',dict(step=1,complete=True,confirmed=True,workflow_version='tanyue-v1',data=dict(summary='已有讨论',selection_reason='保留原意')),expect=422,web=True)
-        self.assertIn('原始观察',failure['error']);self.assertIn('探索问题',failure['error'])
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        failure=self.api(f"/v2/projects/{self.pid}/requests",'cookie:'+self.student,{'kind':'STAGE_ADVANCE','branch_id':state['active_branch']['id'],'reflection':''},422)
+        self.assertIn('反思',failure['error'])
         flow.write('research-objects',{'objects':[dict(id='curiosity',kind='curiosity',expected_revision=0,content=dict(observation='学生转述',why_care='避免误解',student_quote_ref='observation'))]})
         flow.write('progress',dict(step=1,complete=False,confirmed=False,workflow_version='tanyue-v1',data=dict(summary='已有讨论',selection_reason='保留原意')))
         self.assertTrue(flow.card['research']['review_readiness']['prepared'])
@@ -255,9 +212,10 @@ class ServiceFlow(unittest.TestCase):
         flow.confirm('curiosity')
         self.assertTrue(flow.card['research']['review_readiness']['confirmed'])
         flow.progress(1,dict(summary='学生核对后的成果',selection_reason='我选择继续'))
-        self.assertEqual(flow.card['current_step'],2)
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        self.assertEqual(f"{self.aid}-B",state['active_branch']['current_stage'])
 
-    def test_completed_coach_request_retries_original_receipt_only(self):
+    def test_coach_cannot_approve_dynamic_stage_and_stale_session_is_rejected(self):
         flow=ResearchHTTP(self)
         flow.obj('curiosity','curiosity',dict(observation='现象',why_care='关心',student_quote_ref='observation'))
         flow.obj('question','question',dict(wording='问法',question_type='open',importance='原因'))
@@ -268,32 +226,21 @@ class ServiceFlow(unittest.TestCase):
         self.api(self.path+'/research-recheck',self.student,dict(object_id='question',expected_revision=2,reason='不能由Bearer替本人复核'),403)
         body=dict(version=p['version'],requirement_version=1,request_id='coach-complete',workflow_version='tanyue-v1',step=1,complete=True,confirmed=True,data={'summary':'合成完成','selection_reason':'本人已选'})
         self.api(self.path+'/progress',token,body,403)
-        first=self.api(self.path+'/progress','cookie:'+self.student,body)
-        self.assertEqual(first['current_step'],2)
-        retry=self.api(self.path+'/progress','cookie:'+self.student,body)
-        self.assertEqual(retry,first)
-        self.api(self.path+'/progress',token,dict(body,request_id='new-after-complete'),403)
-        self.api(self.path+'/progress','cookie:'+self.student,dict(body,data={'summary':'编号冲突'}),409)
-    def test_changed_activity_reopens_completed_evidence_and_blocks_old_review(self):
+        self.api(self.path+'/progress','cookie:'+self.student,body,409)
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        request=self.api(f"/v2/projects/{self.pid}/requests",'cookie:'+self.student,{
+            'kind':'STAGE_ADVANCE','branch_id':state['active_branch']['id'],'reflection':'本人确认本阶段记录。'})
+        self.api(f"/v2/review-requests/{request['id']}",'cookie:'+self.teacher,{'decision':'APPROVED'})
+        self.api(self.path+'/research-objects',token,{'objects':[]},409)
+    def test_completed_branch_does_not_reopen_from_legacy_activity_edits(self):
         flow=ResearchHTTP(self);p=flow.ready()
-        old_objects=p['research']['objects'];old_submission=p['submitted_deliverable']
         unchanged=self.api('/activities/'+self.aid,self.teacher,dict(version=1,title='校园研究',requirements='解释本人的研究选择',deadline='2027-01-20'))
         self.assertEqual(unchanged['version'],1)
         self.assertEqual(self.api(self.path,self.student)['version'],p['version'])
-        self.api('/activities/'+self.aid,self.teacher,dict(version=1,title='仅修改标题',requirements='解释本人的研究选择',deadline='2027-01-20'))
-        renamed=self.api(self.path,self.student)
-        self.assertEqual([st['status'] for st in renamed['steps']],['complete']*4+['active','pending'])
-        self.assertEqual(renamed['steps'][3]['requirement_version'],2)
-        self.api('/activities/'+self.aid,self.teacher,dict(version=2,title='校园研究',requirements='须追加独立条件核对',deadline='2027-01-20'))
-        current=self.api(self.path,self.student)
-        self.assertEqual(current['status'],'active');self.assertEqual(current['current_step'],1)
-        self.assertEqual([st['status'] for st in current['steps']],['active']+['pending']*5)
-        self.assertEqual(current['research']['objects'],old_objects)
-        self.assertEqual(current['submitted_deliverable'],old_submission)
-        self.assertTrue(current['steps'][2]['data']['source_comparisons'])
-        b=dict(decision='approve',version=current['version'],value='价值',feasibility='可行',deliverable='任务',annual_acceptance='验收',owner='学生',due='2027-01-01',standard='标准')
-        self.api(self.path+'/review',self.teacher,b,409)
-        self.save(current,6,{'summary':'不能跳过重核'},expect=409)
+        self.api('/activities/'+self.aid,self.teacher,dict(version=1,title='校园研究',requirements='须追加独立条件核对',deadline='2027-01-20'))
+        state=self.api(f"/v2/projects/{self.pid}/context",self.student)
+        self.assertEqual('COMPLETED',next(b['status'] for b in state['branches'] if b['id']==state['branches'][0]['id']))
+        self.api(self.path+'/review',self.teacher,{'decision':'approve'},409)
 
     def test_topic_change_preserves_material_and_original_reason(self):
         flow=ResearchHTTP(self);flow.stage_a()

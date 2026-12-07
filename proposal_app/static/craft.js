@@ -18,7 +18,7 @@ function craftMast() {
   const homeLabel = teacher() ? '老师工作台' : '我的项目';
   return '<header class="mobile-top">'+btn('toggle-nav','☰','icon-btn mobile-menu','aria-label="打开导航" aria-controls="craft-sidebar" aria-expanded="false"')+craftBrand()+'</header>'+
     '<button class="nav-scrim" data-action="close-nav" aria-label="关闭导航" tabindex="-1"></button>'+
-    '<aside class="craft-sidebar" id="craft-sidebar" aria-label="工作空间导航"'+(window.innerWidth<=900?' inert':'')+'>'+craftBrand()+
+    '<aside class="craft-sidebar" id="craft-sidebar" aria-label="工作空间导航"'+(window.innerWidth<=900?' inert':'')+'>'+craftBrand()+'<a class="sidebar-home" href="/manage.html">动态教学管理</a>'+
     '<nav class="space-navigation" aria-label="空间与项目">'+craftBranch('space',icon('user',19)+'<span>'+esc(state.user.name)+'的空间</span>',
     craftBranch('projects',icon('layers',18)+'<span>'+homeLabel+'</span>',
     btn(teacher()?'home':'projects',teacher()?'查看工作台':'查看全部项目','sidebar-home'+(!p?' selected':''),!p?'aria-current="page"':'')+

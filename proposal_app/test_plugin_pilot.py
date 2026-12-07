@@ -199,14 +199,11 @@ class PluginPilotTest(unittest.TestCase):
             api('plugin/archive',publication,device)
             self.assertEqual(api('plugin/export',binding,device),{'inactive':True})
             with closing(server.connect(service.db_path)) as db, db:
-                card = json.loads(db.execute('SELECT card FROM projects WHERE id=?', (pid,)).fetchone()[0])
-                card['current_step'] = 2
-                db.execute('UPDATE projects SET card=? WHERE id=?', (json.dumps(card), pid))
+                session=db.execute('SELECT branch_id,stage_instance_id FROM plugin_entry_meta WHERE entry=?',(replacement['stage_session'],)).fetchone()
+                db.execute('UPDATE v2_branches SET current_stage=? WHERE id=?',('stale-stage',session['branch_id']))
             api('plugin-lease', auth=replacement_coach, status=409)
             api(path+'/context', auth=replacement_coach, status=409)
             api(path+'/progress', {'complete': False}, replacement_coach, status=409)
             with closing(server.connect(service.db_path)) as db, db:
-                card['current_step'] = 1
-                db.execute('UPDATE projects SET card=? WHERE id=?', (json.dumps(card), pid))
                 db.execute('DELETE FROM plugin_devices WHERE token=?', (hashlib.sha256(device.encode()).hexdigest(),))
             api('plugin-lease', auth=replacement_coach, status=401)

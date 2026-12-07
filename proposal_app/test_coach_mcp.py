@@ -123,7 +123,7 @@ class TeachingToolsTest(unittest.TestCase):
         request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                    "params": {"protocolVersion": "2025-06-18"}}
         self.assertEqual(mcp.dispatch(request)["result"]["protocolVersion"], "2025-06-18")
-        self.assertIn("高中生科研开题辅导", mcp.run_tool("proposal_guide", {}))
+        self.assertIn("连接 Bootstrap", mcp.run_tool("proposal_guide", {}))
 
     def test_student_upload_submit_reconnect_and_other_student_isolation(self):
         with server.serve(Path(self.tmp.name) / "service.sqlite", 0) as api:

@@ -38,7 +38,7 @@ class QualityFlow(unittest.TestCase):
         token=self.login('student')
         card=self.api(self.path,self.student)
         with closing(server.connect(self.srv.db_path)) as c, c:
-            c.execute('INSERT INTO coach_sessions VALUES(?,?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),self.pid,card['current_step'],card['steps'][card['current_step']-1].get('cycle',1)))
+            c.execute('INSERT INTO coach_sessions(token,project,step,cycle,branch_id,stage_instance_id) VALUES(?,?,?,?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),self.pid,card['current_step'],card['steps'][card['current_step']-1].get('cycle',1),card.get('_v2_context',{}).get('branch_id'),card.get('_v2_context',{}).get('stage_instance_id')))
         return token
 
     def proposal(self, **extra):
@@ -153,7 +153,7 @@ class QualityFlow(unittest.TestCase):
             self.assertEqual(binding['step'],1)
         self.proposal(token=token,expected=409)
         proposed=self.proposal()
-        self.decide(proposed,token=token,expected=403)
+        self.decide(proposed,token=token,expected=409)
 
 
 if __name__ == '__main__': unittest.main()

@@ -26,6 +26,7 @@ if __package__:
     from .workspace_store import WorkspaceStore
     from . import project_files, plugin_site, context_archive, runtime_config
     from . import skill_distribution
+    from . import v2_platform
     from . import quality_records, research_service, workflow, research_export
 else:
     from coach_launcher import CoachLauncher
@@ -34,6 +35,7 @@ else:
     from workspace_store import WorkspaceStore
     import project_files, plugin_site, context_archive, runtime_config
     import skill_distribution
+    import v2_platform
     import quality_records, research_service, workflow, research_export
 
 ROOT = Path(__file__).resolve().parent
@@ -101,11 +103,14 @@ def insert_card(conn, activity, student, demo=False):
 
 def init_db(path, demo=True):
     Path(path).parent.mkdir(parents=True,exist_ok=True)
-    if Path(path).exists():
-        with closing(connect(path)) as old:
-            if old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'").fetchone():
-                if any(json.loads(r[0]).get('workflow_version') != 'tanyue-v1' for r in old.execute('SELECT card FROM projects')):
-                    raise ValueError('这是旧六阶段数据库。请为新版指定独立 --db 路径；旧库与原服务保持不变。')
+    # Refuse incompatible legacy databases before WAL mode or schema creation
+    # can alter the file. In particular, do not partially migrate old cards.
+    with closing(connect(path)) as probe:
+        exists=probe.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projects'").fetchone()
+        if exists:
+            columns={row['name'] for row in probe.execute('PRAGMA table_info(projects)')}
+            if not {'id','activity','student','card'}.issubset(columns):
+                raise ValueError('检测到旧六阶段数据库结构；请先按迁移指南备份并转换，数据库未修改。')
     with closing(connect(path)) as c, c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
@@ -125,6 +130,9 @@ def init_db(path, demo=True):
         """)
         research_service.init_schema(c)
         c.execute("CREATE TABLE IF NOT EXISTS activity_config(activity TEXT PRIMARY KEY REFERENCES activities(id), budget TEXT NOT NULL)")
+        coach_columns={r['name'] for r in c.execute('PRAGMA table_info(coach_sessions)')}
+        if 'branch_id' not in coach_columns: c.execute('ALTER TABLE coach_sessions ADD COLUMN branch_id TEXT')
+        if 'stage_instance_id' not in coach_columns: c.execute('ALTER TABLE coach_sessions ADD COLUMN stage_instance_id TEXT')
         c.execute("BEGIN IMMEDIATE")
         if demo and not c.execute("SELECT 1 FROM users").fetchone():
             c.execute("INSERT OR REPLACE INTO settings VALUES('demo','1')")
@@ -135,6 +143,7 @@ def init_db(path, demo=True):
             c.execute("INSERT INTO activities VALUES(?,?,?,?,?,?)",("A001","U1","高二科研开题","从自己的兴趣或老师给的方向出发，选择一个值得投入一年的问题。用文献和小试说明你的选择、价值与限制。","2026-12-04",1))
             for s in c.execute("SELECT * FROM users WHERE role='student'").fetchall():
                 insert_card(c,"A001",s,True)
+        v2_platform.migrate(c)
 
 def public_user(row):
     return {k:row[k] for k in ("id","name","role","username")}
@@ -155,8 +164,8 @@ def activity_budget(c, aid, supplied=None):
     return supplied
 
 
-def project_for(c, user, pid):
-    row = c.execute("SELECT p.card,a.* FROM projects p JOIN activities a ON p.activity=a.id WHERE p.id=? AND (p.student=? OR a.teacher=?)",(pid,user["id"],user["id"])).fetchone()
+def project_for(c, user, pid, branch_id=None):
+    row = c.execute("SELECT p.card,a.* FROM projects p JOIN activities a ON p.activity=a.id WHERE p.id=? AND ((p.student=? AND EXISTS(SELECT 1 FROM v2_activity_students x WHERE x.activity=p.activity AND x.student=p.student)) OR a.teacher=?)",(pid,user["id"],user["id"])).fetchone()
     if not row:
         raise Problem(404,"找不到这个项目，或当前账号没有访问权限。")
     card=json.loads(row["card"])
@@ -164,9 +173,18 @@ def project_for(c, user, pid):
     budget_row=c.execute('SELECT budget FROM activity_config WHERE activity=?',(card['activity_id'],)).fetchone()
     card["budget"] = json.loads(budget_row[0]) if budget_row else dict(workflow.BUDGET)
     card["stage_contract"] = {"active_step": card["current_step"], "save_drafts_ahead": True,
-        "completion": "仅提交当前任务且 complete=true 成功，才表示该阶段完成；完成后回网站，不在本对话启动下一阶段。"}
+        "completion": "阶段推进须提交 v2 学生反思并由教师审查批准。"}
     card.setdefault('quality', {'records': []})
     card['teaching_skill_version'] = skill_distribution.version()
+    if branch_id:
+        v2branch=c.execute("SELECT * FROM v2_branches WHERE project=? AND id=?",(pid,branch_id)).fetchone()
+        if not v2branch: raise Problem(404,'研究分支不存在或不属于当前项目。')
+    else:
+        v2branch=c.execute("SELECT * FROM v2_branches WHERE project=? AND status='ACTIVE' ORDER BY created LIMIT 1",(pid,)).fetchone()
+    if v2branch:
+        card['_research_scope_id']=pid if not v2branch['parent'] else f"{pid}::branch::{v2branch['id']}"
+        stage=c.execute('SELECT si.*,s.name,s.description,s.requirements FROM v2_stage_instances si JOIN v2_stages s ON s.id=si.stage WHERE si.branch=? AND si.stage=?',(v2branch['id'],v2branch['current_stage'])).fetchone() if v2branch['current_stage'] else None
+        card['_v2_context']={'branch_id':v2branch['id'],'branch_status':v2branch['status'],'stage_instance_id':stage['id'] if stage else None,'stage_id':stage['stage'] if stage else None,'stage_version':stage['definition_version'] if stage else None,'stage_name':stage['name'] if stage else None}
     research_service.enrich(c,card)
     return card
 
@@ -325,14 +343,16 @@ def write_card(c,user,card,action,b,student_messages=None,coach=False):
             return dict(saved or card,result_id=(saved or {}).get('result_id',prior['result']))
     if b.get("version",card["version"])!=card["version"] or b.get("requirement_version",card["activity"]["version"])!=card["activity"]["version"]:
         raise Problem(409,"项目或老师的要求已有更新，请重新读取后核对。")
-    before=dump({k:v for k,v in card.items() if k not in ("history","_student_messages","student_message_ids")})
+    before=dump({k:v for k,v in card.items() if k not in ("history","_student_messages","student_message_ids","_research_scope_id","_v2_context")})
     if action.startswith('research-'):
         assert_role(user,'student')
         if card['status'] != 'active': raise Problem(409,'当前项目不在讨论阶段。')
         reason=research_service.mutate(c,card,action,b,user,coach=coach,student_messages=student_messages)
     elif action=="progress":
-        if (b.get('complete') or b.get('confirmed')) and coach:
-            raise Problem(403,'请学生回网站核对并最终提交。')
+        if b.get('complete') is True:
+            raise Problem(409,'阶段批准已迁移到统一审查流程，请在动态工作台提交阶段反思并申请教师审查。')
+        if b.get('confirmed') is True:
+            b=dict(b,confirmed=False)
         card['_student_messages']=student_messages or {}
         reason=save_progress(card,b,user)
         if b.get('step')==3 and b.get('complete') is True:
@@ -340,6 +360,7 @@ def write_card(c,user,card,action,b,student_messages=None,coach=False):
     elif action=="revise":
         reason=revision(card,b,user)
     elif action=="review":
+        raise Problem(409,'阶段推进、回退与分支审批已迁移到统一审查中心。')
         if "draft_revision" in b:
             check_draft_revision(c,card["id"],b["draft_revision"])
         reason=review(card,b,user)
@@ -386,7 +407,7 @@ def write_card(c,user,card,action,b,student_messages=None,coach=False):
     card["result_id"]=result
     card.pop("_student_messages",None)
     research_service.enrich(c,card)
-    c.execute("UPDATE projects SET card=? WHERE id=?",(dump({k:v for k,v in card.items() if k not in ("activity","research","materials","learning_profile","learning_support","reading_items","opening_text","teaching_brief","handoff_notes","_student_messages","student_message_ids")}),card["id"]))
+    c.execute("UPDATE projects SET card=? WHERE id=?",(dump({k:v for k,v in card.items() if k not in ("activity","research","materials","learning_profile","learning_support","reading_items","opening_text","teaching_brief","handoff_notes","_student_messages","student_message_ids","_research_scope_id","_v2_context")}),card["id"]))
     if key:
         c.execute("INSERT INTO requests VALUES(?,?,?,?,?)",(card["id"],user["id"],key,digest,dump(card)))
     return card
@@ -418,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
             if jar.get("coach_session"):
                 token=jar["coach_session"].value
         self.token_hash=hashlib.sha256(token.encode()).hexdigest()
-        row=c.execute("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user WHERE s.token=? AND s.expires>?",(self.token_hash,time.time())).fetchone()
+        row=c.execute("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user JOIN v2_user_status x ON x.user=u.id AND x.enabled=1 WHERE s.token=? AND s.expires>?",(self.token_hash,time.time())).fetchone()
         return public_user(row) if row else None
 
     def body(self):
@@ -439,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     def login(self,c,b):
-        row=c.execute("SELECT * FROM users WHERE username=?",(clean(b.get("username")),)).fetchone()
+        row=c.execute("SELECT u.* FROM users u JOIN v2_user_status s ON s.user=u.id AND s.enabled=1 WHERE u.username=?",(clean(b.get("username")),)).fetchone()
         password = b.get("password")
         if not row or not isinstance(password, str) or not hmac.compare_digest(hashlib.pbkdf2_hmac("sha256",password.encode(),row["salt"],240000),row["pw"]):
             raise Problem(401,"账号或密码不正确。")
@@ -468,6 +489,12 @@ class Handler(BaseHTTPRequestHandler):
         if coach_scope:
             base='/api/projects/'+coach_scope['project']
             allowed=path == base or path.startswith(base+'/')
+            v2_project = re.match(r'^/api/v2/projects/([A-Za-z0-9_-]+)(?:/|$)', path)
+            if v2_project and v2_project[1] == coach_scope['project']:
+                allowed=True
+            v2_branch = re.match(r'^/api/v2/branches/([A-Za-z0-9_-]+)(?:/|$)', path)
+            if v2_branch:
+                allowed=bool(c.execute('SELECT 1 FROM v2_branches WHERE id=? AND project=?',(v2_branch[1],coach_scope['project'])).fetchone())
             if not is_post and path.startswith('/api/files/'):
                 allowed=bool(c.execute('SELECT 1 FROM files WHERE id=? AND project=?', (path.rsplit('/',1)[-1],coach_scope['project'])).fetchone())
             if not allowed:
@@ -490,6 +517,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.login(c,b)
         if not user:
             raise Problem(401,"请先登录。")
+        if path.startswith('/api/v2/'):
+            try:
+                result = v2_platform.handle(c, user, 'POST' if is_post else 'GET', path, b, agent=bool(coach_scope))
+                if result is not None:
+                    return result
+            except PermissionError as error:
+                raise Problem(403, str(error)) from error
+            except RuntimeError as error:
+                raise Problem(409, str(error)) from error
+            except ValueError as error:
+                raise Problem(422, str(error)) from error
         if path == '/api/plugin-connection' and not is_post and self.server.plugin_origin:
             return dict(connected=plugin_site.browser_connected(self,c,user), user=user)
         if not is_post and self.server.plugin_origin:
@@ -511,10 +549,10 @@ class Handler(BaseHTTPRequestHandler):
             self.extra_headers={"Set-Cookie":"coach_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"}
             return dict(user=None)
         if path=="/api/home" and not is_post:
-            activities=[dict(r) for r in c.execute("SELECT DISTINCT a.* FROM activities a LEFT JOIN projects p ON p.activity=a.id WHERE a.teacher=? OR p.student=? ORDER BY a.rowid DESC",(user["id"],user["id"]))]
+            activities=[dict(r) for r in c.execute("SELECT DISTINCT a.* FROM activities a LEFT JOIN projects p ON p.activity=a.id WHERE a.teacher=? OR (p.student=? AND EXISTS(SELECT 1 FROM v2_activity_students x WHERE x.activity=p.activity AND x.student=p.student)) ORDER BY a.rowid DESC",(user["id"],user["id"]))]
             students=[dict(r) for r in c.execute("SELECT id,name FROM users WHERE role='student' ORDER BY id")] if user["role"]=="teacher" else []
             cards=[]
-            for r in c.execute("SELECT p.card FROM projects p JOIN activities a ON a.id=p.activity WHERE p.student=? OR a.teacher=? ORDER BY p.rowid DESC",(user["id"],user["id"])):
+            for r in c.execute("SELECT p.card FROM projects p JOIN activities a ON a.id=p.activity WHERE (p.student=? AND EXISTS(SELECT 1 FROM v2_activity_students x WHERE x.activity=p.activity AND x.student=p.student)) OR a.teacher=? ORDER BY p.rowid DESC",(user["id"],user["id"])):
                 item=json.loads(r[0])
                 summary={k:item[k] for k in ("id","activity_id","student_id","student_name","title","current_step","status","version","next_action")}
                 summary["review"]={k:v for k,v in (item.get("review") or {}).items() if k in ("decision","deliverable","owner","due","step")}
@@ -539,6 +577,7 @@ class Handler(BaseHTTPRequestHandler):
             activity_budget(c,aid,b.get("budget",dict(workflow.BUDGET)))
             for sid in dict.fromkeys(ids):
                 insert_card(c,aid,roster[sid])
+            v2_platform.migrate(c)
             return dict(id=aid,title=b["title"],version=1)
         match=re.fullmatch(r"/api/activities/([A-Za-z0-9_-]+)",path)
         if match and is_post:
@@ -585,8 +624,12 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             pid,action=match.groups()
             pilot = self.server.plugin_origin is not None
-            card=self.server.project_archive.enrich(project_for(c,user,pid))
+            coach_binding=c.execute('SELECT branch_id FROM coach_sessions WHERE token=?',(self.token_hash,)).fetchone()
+            selected_branch=b.get('branch_id') if isinstance(b.get('branch_id'),str) and b.get('branch_id') else (coach_binding['branch_id'] if coach_binding and coach_binding['branch_id'] else None)
+            card=self.server.project_archive.enrich(project_for(c,user,pid,selected_branch))
             research_service.enrich(c,card)
+            if selected_branch and is_post and (card.get('_v2_context') or {}).get('branch_status')=='ARCHIVED':
+                raise Problem(409,'已存档分支为只读历史。')
             if pilot and action in ('coach', 'review-coach', 'workspace', 'pick-folder', 'open-folder', 'search-project-files', 'read-project-file'):
                 raise Problem(409, '请在学生电脑上的 Codex 插件中操作。')
             if action == 'plugin-entry' and pilot and is_post:
@@ -603,6 +646,13 @@ class Handler(BaseHTTPRequestHandler):
             coach_session = c.execute('SELECT * FROM coach_sessions WHERE token=?', (self.token_hash,)).fetchone()
             if coach_session and coach_session['project'] != pid:
                 raise Problem(403, '导师会话只能访问绑定项目。')
+            if coach_session and is_post and not coach_session['branch_id'] and action not in ('search-project-files','read-project-file'):
+                raise Problem(409,'旧会话缺少可靠的分支绑定，请从当前工作台开启新会话；原对话保留为历史。')
+            if coach_session and coach_session['branch_id'] and is_post and action not in ('search-project-files','read-project-file'):
+                binding=c.execute('SELECT status,current_stage FROM v2_branches WHERE id=? AND project=?',(coach_session['branch_id'],pid)).fetchone()
+                stage=c.execute('SELECT stage,status FROM v2_stage_instances WHERE id=? AND branch=?',(coach_session['stage_instance_id'],coach_session['branch_id'])).fetchone() if coach_session['stage_instance_id'] else None
+                if not binding or binding['status']!='ACTIVE' or not stage or binding['current_stage']!=stage['stage'] or stage['status']!='IN_PROGRESS':
+                    raise Problem(409,'本会话绑定的研究阶段已变化或结束，不能再提交内容。请回工作台开启新会话。')
             if is_post and (action in ('quality-decision','research-recheck','research-review') or (action == 'progress' and (b.get('complete') or b.get('confirmed')))) and (coach_session or self.headers.get('Authorization')):
                 raise Problem(403, '请学生在网站决定，导师工具不能代为接受或拒绝。')
             if is_post and coach_session and action not in ('search-project-files', 'read-project-file'):
@@ -680,13 +730,15 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot={"card":card,"revisions":[dict(r) for r in c.execute("SELECT * FROM revisions WHERE project=?",(pid,))],
                     "files":[dict(id=r["id"],name=r["name"],content_base64=base64.b64encode(r["content"]).decode()) for r in c.execute("SELECT * FROM files WHERE project=?",(pid,))]}
                 c.execute("INSERT INTO project_resets VALUES(?,?,?,?)",(pid,user["id"],now(),dump(snapshot)))
+                v2_platform.reset_project(c,pid)
                 for table in ("files","revisions","requests"):
                     c.execute(f"DELETE FROM {table} WHERE project=?",(pid,))
                 for table in ('research_objects','object_revisions','research_links','research_events','research_reference_snapshots','deliverable_versions'):
-                    c.execute(f"DELETE FROM {table} WHERE project_id=?",(pid,))
+                    c.execute(f"DELETE FROM {table} WHERE project_id=? OR project_id LIKE ?",(pid,pid+'::branch::%'))
                 c.execute("DELETE FROM projects WHERE id=?",(pid,))
                 fresh=make_card(uid("P"),card["activity_id"],user["id"],user["name"])
                 c.execute("INSERT INTO projects VALUES(?,?,?,?)",(fresh["id"],fresh["activity_id"],user["id"],dump(fresh)))
+                v2_platform.migrate(c)
                 return project_for(c,user,fresh["id"])
             if action in ('sources','reflections') and is_post:
                 assert_role(user,'student')
@@ -756,7 +808,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.project_archive.export(card)
                 token=secrets.token_urlsafe(32)
                 c.execute("INSERT INTO sessions VALUES(?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),user["id"],time.time()+7*86400))
-                c.execute('INSERT INTO coach_sessions VALUES(?,?,?,?)', (hashlib.sha256(token.encode()).hexdigest(),pid,card['current_step'],card['steps'][card['current_step']-1].get('cycle',1)))
+                coach_token_hash=hashlib.sha256(token.encode()).hexdigest()
+                v2ctx=card.get('_v2_context') or {}
+                c.execute('INSERT INTO coach_sessions(token,project,step,cycle,branch_id,stage_instance_id) VALUES(?,?,?,?,?,?)', (coach_token_hash,pid,card['current_step'],card['steps'][card['current_step']-1].get('cycle',1),v2ctx.get('branch_id'),v2ctx.get('stage_instance_id')))
                 c.commit()
                 try:
                     launch_card = self.server.project_archive.enrich(card)
@@ -821,7 +875,7 @@ class Handler(BaseHTTPRequestHandler):
                     "Content-Disposition":'attachment; filename="'+path.rsplit('/',1)[-1]+'"',
                     "Cache-Control":"no-cache"})
             elif path.startswith("/api/"):
-                body=self.body() if is_post else {}
+                body=self.body() if is_post else {key:values[-1] for key,values in parse_qs(urlsplit(self.path).query).items()}
                 with closing(connect(self.server.db_path)) as c, c:
                     c.execute("BEGIN IMMEDIATE" if is_post else "BEGIN")
                     result=self.api(c,path,body,is_post)
@@ -845,6 +899,8 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError as exc:
             self.respond(403,{'error':str(exc)})
         except research_service.Conflict as exc:
+            self.respond(409,{'error':str(exc)})
+        except RuntimeError as exc:
             self.respond(409,{'error':str(exc)})
         except ValueError as exc:
             self.respond(422,{'error':str(exc)})
@@ -913,7 +969,7 @@ def serve(path,port,host="127.0.0.1",demo=True,*,plugin_origin=None,plugin_packa
                             if re.fullmatch(r'[1-6]-[1-9][0-9]*',active):
                                 stage,cycle=map(int,active.split('-'))
                         if 0 <= stage <= 6:
-                            conn.execute('INSERT OR IGNORE INTO coach_sessions VALUES(?,?,?,?)',(digest,card['id'],stage,cycle))
+                            conn.execute('INSERT OR IGNORE INTO coach_sessions(token,project,step,cycle,branch_id,stage_instance_id) VALUES(?,?,?,?,NULL,NULL)',(digest,card['id'],stage,cycle))
                     except (OSError,ValueError,KeyError,TypeError):
                         continue
     server.archive_worker=None

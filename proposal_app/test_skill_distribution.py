@@ -14,11 +14,11 @@ from proposal_app.review_launcher import ReviewLauncher
 
 
 class SkillDownloadTests(unittest.TestCase):
-    def test_role_packages_include_complete_references_and_are_isolated(self):
+    def test_role_packages_ship_only_bootstrap_and_are_isolated(self):
         with tempfile.TemporaryDirectory() as directory:
             for name in (skills.NAME, skills.REVIEW_NAME):
                 manifest, files = skills.release(name)
-                self.assertIn('references/workflow.md', files)
+                self.assertEqual(set(files), {'SKILL.md'})
                 with patch.object(skills, 'build_opener') as opener:
                     opener.return_value.open.return_value.__enter__.return_value.read.return_value = skills.bundle(name)
                     folder = skills.install(directory, 'http://localhost:8765', skills.version(name), name=name)
@@ -73,7 +73,7 @@ class SkillDownloadTests(unittest.TestCase):
                     project = root/'new-student'
                     self.assertFalse(project.exists())
                     installed = skills.install(project, origin)
-                    self.assertTrue((installed/'references/yau-review.md').is_file())
+                    self.assertIn('Skill Registry', (installed/'SKILL.md').read_text('utf-8'))
                     # Read exactly the installed files through the teaching MCP.
                     with patch.dict(coach_mcp.LESSONS, {'coach':installed/'SKILL.md'}):
                         self.assertIn('research-proposal-coach', coach_mcp.run_tool('proposal_guide', {}))
@@ -88,7 +88,7 @@ class SkillDownloadTests(unittest.TestCase):
                     text = ReviewLauncher(root/'reviews').discussion_instructions(
                         {'_skill_dir':str(teacher),'_reviewer_name':'老师','student_name':'学生','id':'P1'}, '')
                     self.assertIn('辅助审阅助手', text)
-                    self.assertIn((teacher/'references/workflow.md').read_text('utf-8'), text)
+                    self.assertIn('角色Bootstrap', text)
                 finally:
                     api.shutdown()
                     worker.join()
