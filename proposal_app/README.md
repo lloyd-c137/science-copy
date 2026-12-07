@@ -1,43 +1,48 @@
-# 运行、打包与测试
+# 运行、部署准备与验证
 
-从[仓库首页](../README.md)启动本地演示。网站使用 Python 标准库与 SQLite。打开 `/manage.html` 使用 v2 三角色工作台。数据库在服务启动时自动运行可重复的 v2 增量迁移；升级前先复制 SQLite 数据库文件并在临时副本上验证。旧阶段进度会保留为未验证历史，不会伪造教师审批。需要提取有文字层的 PDF 时，在所用 Python 环境安装 `python -m pip install -r proposal_app/requirements-pdf.txt`。
+本地服务复用 Python、SQLite 和现有师生登录系统。安装 Python 3.12 后，在仓库根目录安装 Remote MCP 依赖并启动：
 
-## 连接 Codex
-
-开题手记 v2.0 使用 Research Coach 插件 2.0.0。从仓库根目录构建站点所用的包，`--origin` 填师生电脑能访问的实际站点地址。本地试用可用以下命令。
-
-```powershell
-python -B -m proposal_app.build_plugin_pilot --target macos --origin http://127.0.0.1:8767 --output deliverables/research-coach-macos-8767.zip
-python -B -m proposal_app.build_plugin_pilot --target windows --origin http://127.0.0.1:8767 --output deliverables/research-coach-windows-8767.zip
-python -B -m proposal_app.server --db proposal_app/local_data/demo.sqlite3 --port 8767 --plugin-origin http://127.0.0.1:8767 --plugin-package deliverables/research-coach-windows-8767.zip --plugin-macos-package deliverables/research-coach-macos-8767.zip
+```sh
+python -m pip install -r proposal_app/requirements-agent.txt
+python -m proposal_app.server --db proposal_app/local_data/demo.sqlite3 --port 8767
 ```
 
-Windows 包需在 Windows x64 上以 CPython 3.12 构建，将 Python 一同打包。macOS 包可跨平台构建，使用者需自行安装 Python 3.12 或更新版。两端都需安装并登录 Codex，打开网站的「插件」页按[安装指南](../docs/开题手记-插件安装与使用.md)连接。用 `/api/plugin-downloads` 核对实际提供的版本。
+访问 `/agent.md` 获取客户端接入说明；学生从 `/manage.html` 的 **Agent Connections** 管理授权。正式远程实例需使用独立教学数据库和 HTTPS 反向代理，按根目录 [README](../README.md) 设置固定 `AGENT_PUBLIC_ORIGIN`。部署前先备份 SQLite 文件，并在临时副本上启动验证自动迁移；不会把历史插件设备、阶段绑定或本地对话自动转成 Agent Identity。
 
-课堂实例使用独立数据库。先按角色创建账号，再用 `--no-demo` 启动。校内多台电脑共享时，按[局域网试教搭建指南](../docs/lan-https.md)配置 IP、HTTPS 和对应插件包。
+## Codex Remote MCP
 
-```powershell
-python -B proposal_app/classroom.py --db proposal_app/local_data/classroom.sqlite3 --role teacher --username teacher01 --name 张老师
+Codex CLI 可直接配置原生 Streamable HTTP MCP：
+
+```sh
+codex mcp add proposal-coach --url https://research.example.edu/mcp
+codex mcp login proposal-coach
 ```
 
-将 `--role` 改为 `student` 可创建学生账号。模型和推理强度见[运行配置](配置说明.md)。
+只在官方授权页由学生本人登录并同意范围。之后 Agent 用 `proposal_agent_status` 验证身份、先读取项目上下文，再为选定的项目/分支/当前阶段开启 Research Session。研究阶段或分支变化后读取新上下文并新开会话，不重新 OAuth 授权。不得回退到旧 ZIP、三位码、本地 stdio MCP、强制工作目录或 `/coach` 本机启动路径。
+
+## Codex 对话同步
+
+对话同步不参与 Agent 连接，默认关闭。学生可在 Agent Connections 页面单独启用 Hook，再对希望登记的教学聊天发送单独一行 `开题手记同步授权`。学生需回网页选择项目、活动分支和当前阶段并逐个批准后，Hook 才同步该 Codex transcript 中真实可见的用户消息与最终助理文本。系统/工具/隐藏推理及其他会话不会上传。消息按原始 Codex ID 去重，网络恢复后从本地 transcript 补传；学生可撤销单条会话或全部同步授权，历史归档保留。
+
+## 核心回归
+
+使用已安装 MCP SDK 的环境运行高信号测试：
+
+```sh
+python -m unittest proposal_app.test_agent_connection proposal_app.test_v2_platform -v
+node --check proposal_app/static/agent-connections.js
+node --check proposal_app/static/manage.js
+```
+
+`test_agent_connection` 使用隔离临时数据库及合成演示账号，覆盖真实 HTTP Remote MCP、OAuth PKCE/DCR/refresh/reuse/revoke、Research Session、Worksheet 操作、权限边界及对话同步；不连接真实学生数据。既有特定模块测试仍可单独运行，不要求为无关历史路径重复执行全量回归。
 
 ## 代码入口
 
-| 要维护的功能 | 文件 |
+| 功能 | 文件 |
 | --- | --- |
-| 路由、会话、三角色授权和 SQLite 迁移 | `server.py`、`v2_platform.py` |
-| 阶段、教学语境和研究对象 | `workflow.py`、`teaching_context.py`、`research_service.py`、`research_store.py` |
-| 学生交接、固定稿及老师审阅 | `stage_handoff.py`、`stage_review.py`、`deliverables.py` |
-| 站点连接、MCP 与插件打包 | `plugin_site.py`、`pilot_client.py`、`coach_mcp.py`、`review_mcp.py`、`build_plugin_pilot.py` |
-| 学生/教师/管理员工作台 | `static/manage.html`、`static/manage.js` |
-| 主研究网页 | `static/` |
-
-## 运行回归
-
-```powershell
-python -B -m unittest discover -s proposal_app -t . -p 'test_*.py' -q
-node --test proposal_app/test_plugin_frontend.cjs proposal_app/test_research_workspace.cjs proposal_app/test_review_form.cjs
-```
-
-浏览器回归需要 Node.js、Google Chrome 和 Playwright。在仓库根目录运行 `npm ci`，然后运行 `node proposal_app/test_stage_review_browser.cjs`。Windows 上构建上述两个安装包后，可再运行 `node proposal_app/test_install_connection.cjs` 验证连接向导。
+| Web API、账号认证、增量迁移与资源作用域 | `server.py`、`v2_platform.py` |
+| MCP SDK OAuth、Remote MCP 与 Agent Identity | `agent_connection.py` |
+| 共享教学工具与业务服务适配 | `coach_mcp.py` |
+| Codex 可见对话 Hook 与离线补传 | `codex_sync_hook.py`、`pilot_history.py` |
+| Agent Connection 管理页 | `static/agent-connections.html`、`static/agent-connections.js` |
+| Bootstrap Skill 与接入指南 | `../skills/research-tutor/SKILL.md`、`../docs/agent.md` |

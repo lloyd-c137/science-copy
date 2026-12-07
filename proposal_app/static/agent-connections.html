@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Connections · 开题手记</title>
+  <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/site-visual.css">
+  <style>main{width:min(100% - 36px,820px);margin:32px auto 64px}section,article{background:var(--surface,#fff);border:1px solid var(--line,#ddd);border-radius:14px;padding:20px;margin:14px 0}button{padding:9px 14px;border:0;border-radius:8px;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f3f0;padding:14px;border-radius:9px}.muted{color:#69675f}</style>
+</head>
+<body><main>
+  <p><a href="/manage.html">← 返回学生工作台</a></p><h1>Agent Connections</h1>
+  <p class="muted">Agent 长期绑定你的账号。每次对话再选择项目、分支和当前阶段。撤销后，Agent 的访问令牌和已授权对话同步立即失效。</p>
+  <section><h2>连接新 Agent</h2><p>把这条官方接入指令发送给你的 Agent。它会使用原生 Remote MCP 和 OAuth；你只在本网站授权页面确认账号和权限。</p><pre id="instruction"></pre><button id="copy">复制接入指令</button></section>
+  <section><h2>已连接 Agent</h2><div id="agents">正在读取…</div></section><p id="status" role="status"></p>
+</main><script src="/agent-connections.js" defer></script></body></html>

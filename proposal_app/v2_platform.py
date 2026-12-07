@@ -63,6 +63,12 @@ def _dump(value):
 def migrate(conn):
     """Idempotently seed a Main Branch and preserve old student progress as unverified."""
     conn.executescript(SCHEMA)
+    worksheet_columns={r['name'] for r in conn.execute('PRAGMA table_info(v2_worksheets)')}
+    for name,declaration in {'created_by_type':"TEXT NOT NULL DEFAULT 'human'",'created_by_agent':'TEXT','created_research_session':'TEXT'}.items():
+        if name not in worksheet_columns: conn.execute(f'ALTER TABLE v2_worksheets ADD COLUMN {name} {declaration}')
+    revision_columns={r['name'] for r in conn.execute('PRAGMA table_info(v2_worksheet_revisions)')}
+    for name,declaration in {'actor_type':"TEXT NOT NULL DEFAULT 'human'",'agent_id':'TEXT','research_session':'TEXT'}.items():
+        if name not in revision_columns: conn.execute(f'ALTER TABLE v2_worksheet_revisions ADD COLUMN {name} {declaration}')
     now = _now()
     version=conn.execute("SELECT value FROM v2_meta WHERE key='schema_version'").fetchone()
     if version and int(version['value'])>2: raise RuntimeError('数据库版本高于当前程序，拒绝降级启动。')
@@ -296,7 +302,7 @@ def _run_analysis(corpus, rubric, refs, model, effort, timeout):
             raise ValueError('模型报告包含无效或缺少证据引用，已拒绝保存。')
     return report
 
-def handle(conn, user, method, path, body, *, agent=False):
+def handle(conn, user, method, path, body, *, agent=False, agent_id=None, research_session_id=None):
     """Shared Web/MCP HTTP service for dynamic stages, workflow, sheets and teaching content."""
     parts=path.strip('/').split('/')
     if len(parts)<3 or parts[1]!='v2': return None
@@ -326,6 +332,7 @@ def handle(conn, user, method, path, body, *, agent=False):
     if op[0]=='projects' and len(op)>=3 and op[2]=='branches':
         project=op[1]; project_scope(conn,user,project)
         if method=='GET': return context(conn,user,project)['branches']
+        if agent: raise PermissionError('Agent 不能代替学生提交新增研究分支申请。')
         if user['role']!='student': raise PermissionError('只能由学生本人申请新增研究分支。')
         source=_branch(conn,user,body.get('source_branch',''))
         if source['status']=='ARCHIVED': raise ValueError('存档分支不能开启新分支。')
@@ -589,15 +596,15 @@ def handle(conn, user, method, path, body, *, agent=False):
                 if prior['digest']!=digest: raise RuntimeError('此请求编号已用于不同内容。')
                 return json.loads(prior['result'])
         if not wid:
-            wid=_id('WS'); conn.execute('INSERT INTO v2_worksheets VALUES(?,?,?,?,?,?,?,?,?,?,?)',(wid,branch['project'],branch['id'],inst['id'],template['id'],template['version'],_dump(data),1,user['id'],now,now))
-            conn.execute('INSERT INTO v2_worksheet_revisions VALUES(?,?,?,?,?,?)',(wid,1,_dump(data),user['id'],_dump(refs),now))
+            wid=_id('WS'); conn.execute('INSERT INTO v2_worksheets(id,project,branch,stage_instance,template,template_version,data,revision,created_by,created,updated,created_by_type,created_by_agent,created_research_session) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(wid,branch['project'],branch['id'],inst['id'],template['id'],template['version'],_dump(data),1,user['id'],now,now,'agent' if agent_id else 'human',agent_id,research_session_id))
+            conn.execute('INSERT INTO v2_worksheet_revisions(worksheet,revision,data,actor,source_refs,created,actor_type,agent_id,research_session) VALUES(?,?,?,?,?,?,?,?,?)',(wid,1,_dump(data),user['id'],_dump(refs),now,'agent' if agent_id else 'human',agent_id,research_session_id))
         else:
             old=conn.execute('SELECT * FROM v2_worksheets WHERE id=? AND branch=?',(wid,branch['id'])).fetchone()
             if not old: raise PermissionError('Worksheet 不属于当前分支。')
             if old['revision']!=body.get('expected_revision'): raise RuntimeError('Worksheet 已有新修订，请刷新后再编辑。')
             rev=old['revision']+1
             conn.execute('UPDATE v2_worksheets SET data=?,revision=?,updated=? WHERE id=?',(_dump(data),rev,now,wid))
-            conn.execute('INSERT INTO v2_worksheet_revisions VALUES(?,?,?,?,?,?)',(wid,rev,_dump(data),user['id'],_dump(refs),now))
+            conn.execute('INSERT INTO v2_worksheet_revisions(worksheet,revision,data,actor,source_refs,created,actor_type,agent_id,research_session) VALUES(?,?,?,?,?,?,?,?,?)',(wid,rev,_dump(data),user['id'],_dump(refs),now,'agent' if agent_id else 'human',agent_id,research_session_id))
         _invalidate_pending(conn,branch['id'],'申请依据已在待审期间修改，旧申请已失效。')
         result=dict(id=wid,revision=1 if body.get('expected_revision') is None else body['expected_revision']+1,data=data,template_version=old['template_version'] if old else template['version'])
         if request_id: conn.execute('INSERT INTO v2_idempotency VALUES(?,?,?,?,?,?)',(branch['project'],user['id'],request_id,digest,_dump(result),now))

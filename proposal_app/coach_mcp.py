@@ -1,15 +1,12 @@
-"""Local stdio teaching MCP. Run 'python coach_mcp.py connect' once per OS user."""
+"""Shared research teaching tools. Remote MCP transport and OAuth live in agent_connection.py."""
 
-import argparse
 import base64
-import getpass
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
-import sys
 import tempfile
 try:
     from . import context_archive
@@ -72,14 +69,16 @@ class Client:
             binding = json.loads((client_dir() / "connection.json").read_text("utf-8"))
             return cls(binding["server"], binding["token"], binding["account"])
         except (OSError, ValueError, KeyError) as exc:
-            raise ToolError("请先在本机运行 python coach_mcp.py connect，登录与你的网站相同的账号。") from exc
+            raise ToolError("本地 Bridge 已退役。请按 /agent.md 配置原生 Remote MCP 并由本人完成 OAuth 授权。") from exc
 
-    def request(self, path, body=None, binary=False):
+    def request(self, path, body=None, binary=False, research_session_id=''):
         if not path.startswith("/api/") or ".." in path:
             raise ToolError("教学服务返回了无效的材料地址。")
         headers = {"Accept": "*/*" if binary else "application/json"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+        if research_session_id:
+            headers["X-Research-Session"] = research_session_id
         payload = None
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -128,7 +127,7 @@ class Client:
         finally:
             db.close()
 
-    def write(self, path, body):
+    def write(self, path, body, research_session_id=''):
         """Record before sending, keeping the same payload across network retries."""
         key = body["request_id"]
         data = encode(body)
@@ -141,7 +140,7 @@ class Client:
                 if prior["path"] != path or json.loads(prior["body"]) != body:
                     raise ToolError("这笔提交编号已用于另一份小结。为新内容生成新编号。")
             try:
-                result = self.request(path, body)
+                result = self.request(path, body, research_session_id=research_session_id)
             except Offline as exc:
                 raise ToolError(f"{exc} 小结已保存在本机，网站尚待确认。恢复后调用 proposal_retry，编号 {key}。") from exc
             except ToolError as exc:
@@ -196,7 +195,7 @@ def text_field(hint):
 PROJECT = text_field("网站给定的个人项目编号")
 KEY = text_field("每次新操作使用一个唯一编号（例如 UUID）；重试沿用原编号")
 VERSION = {"type": "integer", "minimum": 1}
-STEP = {"type": "integer", "minimum": 1, "maximum": 6}
+STEP = {"type": "integer", "minimum": 1}
 CONFIRM = {"type": "boolean", "description": "学生已看过并确认这份小结或改题选择"}
 
 
@@ -204,7 +203,7 @@ def tool(name, description, properties=None, optional=()):
     properties = dict(properties or {})
     optional=list(optional)
     if 'project_id' in properties:
-        properties['stage_session']={"type":"string","description":"使用本会话开发者说明给出的固定阶段绑定编号，不使用其他阶段编号。"}
+        properties['stage_session']={"type":"string","description":"旧版本地 Bridge 兼容字段；Remote MCP 使用 server-side Research Session。"}
         optional.append('stage_session')
     read_only = name in {"guide", "list_projects", "read_project", "pending", "read_pending", "discussions", "search_project_files", "read_project_file", "get_context", "list_worksheets", "list_skills", "get_skill"}
     return {"name": "proposal_" + name, "description": description,
@@ -229,6 +228,8 @@ TOOLS = [
          {'project_id':PROJECT,'path':text_field('搜索返回的项目相对路径'),
           'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':24000}},['offset','limit']),
     tool('get_context','读取当前项目的研究分支、动态阶段和审批状态。只显示本人有权访问的内容。',{'project_id':PROJECT}),
+    tool('get_teacher_feedback','读取当前研究分支上的教师反馈。',{'project_id':PROJECT}),
+    tool('list_worksheet_templates','发现当前阶段可用的 Worksheet 模板。',{'project_id':PROJECT}),
     tool('list_worksheets','读取分支中的 Worksheet 实例及当前数据。',{'project_id':PROJECT,'branch_id':text_field('get_context 返回的分支编号')}),
     tool('create_worksheet','按当前阶段关联模板新建或修订 Worksheet。只记录实际信息；不代表阶段已完成。',{
         'project_id':PROJECT,'branch_id':text_field('当前分支编号'),'stage_instance_id':text_field('当前阶段实例编号'),
@@ -256,10 +257,10 @@ TOOLS = [
         "project_id": PROJECT, "name": text_field("以.md、.txt或.csv结尾的材料名"),
         "content": text_field("完整记录正文，说明实际做过什么以及结果和限制"), "request_id": KEY}),
     tool("submit", "只保存草稿（complete=false, confirmed=false），优先用save_handoff一次整理完整交接。按当前步骤 fields 填写 data；"
-         "修改研究对象请保存quality proposal由学生网页决定；A—F的确认和完成均由学生在网站操作。返回 result_id 才能报告保存成功。", {
+         "修改研究对象请保存quality proposal由学生网页决定；正式阶段申请和确认由学生本人在网站操作。返回 result_id 才能报告保存成功。", {
              "project_id": PROJECT, "workflow_version": text_field("项目workflow_version，当前tanyue-v1"), "step": STEP, "data": {"type": "object", "description":
                  "按当前步骤 fields 提供成果。papers 数组含 title、source（原文 HTTP/HTTPS 链接）或 file_id、location、finding、limit、study（独立研究标识）。本机路径先用 proposal_upload 取得 file_id，老师才能打开。"
-                 "新版A-F以当前fields与research.contract为准，C为文献，D为框架与关键验证；不可沿旧阶段编号猜字段。"},
+                 "只使用项目当前动态 Stage 定义与 research.contract；不可依赖固定阶段编号。"},
              "complete": {"type": "boolean"}, "confirmed": CONFIRM, "version": VERSION,
              "requirement_version": VERSION, "request_id": KEY,
              "next_action": text_field("暂停或补证时记录下一动作、责任人和复核时间"),
@@ -355,22 +356,34 @@ def run_tool(name, args, *, client=None):
                 return {'unchanged': True, 'guide': guide, 'hash': args['known_hash']}
         return lesson
     client = client or Client.load()
-    if name in ('proposal_get_context','proposal_list_worksheets','proposal_create_worksheet','proposal_list_skills','proposal_get_skill'):
+    if name in ('proposal_get_context','proposal_get_teacher_feedback','proposal_list_worksheet_templates','proposal_list_worksheets','proposal_create_worksheet','proposal_list_skills','proposal_get_skill'):
         project=args['project_id']; base='/api/v2/projects/'+quote(project,safe='')
         if name!='proposal_get_context':
-            sessions=os.environ.get('PROPOSAL_STAGE_SESSIONS')
-            token=args.get('stage_session','')
-            if not sessions or not re.fullmatch(r'[0-9a-f]{32}',token):
-                raise ToolError('动态教学工具需要本会话的阶段绑定，请从项目工作台重新连接。')
-            try: binding=json.loads((Path(sessions)/(token+'.json')).read_text('utf-8'))
-            except (OSError,ValueError): raise ToolError('本会话阶段绑定已失效，请从项目工作台重新连接。')
-            if binding.get('project')!=project: raise ToolError('此阶段绑定不属于当前项目。')
-            if name in ('proposal_list_worksheets','proposal_create_worksheet'):
-                if args.get('branch_id')!=binding.get('branch_id'):
-                    raise ToolError('此会话只能访问其绑定的研究分支。')
-                if name=='proposal_create_worksheet' and args.get('stage_instance_id')!=binding.get('stage_instance_id'):
-                    raise ToolError('此会话只能在绑定的当前阶段填写 Worksheet。')
+            if getattr(client, 'remote_agent', False):
+                binding=client.session_scope(project)
+                if binding.get('project_id')!=project:
+                    raise ToolError('此研究会话不属于当前项目。')
+                if name in ('proposal_list_worksheets','proposal_create_worksheet'):
+                    if args.get('branch_id')!=binding.get('branch_id'):
+                        raise ToolError('此研究会话只能访问其绑定的研究分支。')
+                    if name=='proposal_create_worksheet' and args.get('stage_instance_id')!=binding.get('stage_instance_id'):
+                        raise ToolError('此研究会话只能在其绑定的当前阶段填写 Worksheet。')
+            else:
+                sessions=os.environ.get('PROPOSAL_STAGE_SESSIONS')
+                token=args.get('stage_session','')
+                if not sessions or not re.fullmatch(r'[0-9a-f]{32}',token):
+                    raise ToolError('动态教学工具需要本会话的阶段绑定，请从项目工作台重新连接。')
+                try: binding=json.loads((Path(sessions)/(token+'.json')).read_text('utf-8'))
+                except (OSError,ValueError): raise ToolError('本会话阶段绑定已失效，请从项目工作台重新连接。')
+                if binding.get('project')!=project: raise ToolError('此阶段绑定不属于当前项目。')
+                if name in ('proposal_list_worksheets','proposal_create_worksheet'):
+                    if args.get('branch_id')!=binding.get('branch_id'):
+                        raise ToolError('此会话只能访问其绑定的研究分支。')
+                    if name=='proposal_create_worksheet' and args.get('stage_instance_id')!=binding.get('stage_instance_id'):
+                        raise ToolError('此会话只能在绑定的当前阶段填写 Worksheet。')
         if name=='proposal_get_context': return client.request(base+'/context')
+        if name=='proposal_get_teacher_feedback': return client.request('/api/v2/feedback?branch_id='+quote(binding['branch_id'],safe=''))
+        if name=='proposal_list_worksheet_templates': return client.request('/api/v2/branches/'+quote(binding['branch_id'],safe='')+'/templates')
         if name=='proposal_list_worksheets': return client.request('/api/v2/branches/'+quote(args['branch_id'],safe='')+'/worksheets')
         if name=='proposal_create_worksheet':
             return client.write('/api/v2/branches/'+quote(args['branch_id'],safe='')+'/worksheets',
@@ -380,7 +393,7 @@ def run_tool(name, args, *, client=None):
     bound_stage = os.environ.get("PROPOSAL_STAGE")
     bound_cycle = int(os.environ.get("PROPOSAL_CYCLE", "1"))
     sessions=os.environ.get('PROPOSAL_STAGE_SESSIONS')
-    if sessions and 'project_id' in args:
+    if sessions and 'project_id' in args and not getattr(client, 'remote_agent', False):
         token=args.get('stage_session','')
         if not re.fullmatch(r'[0-9a-f]{32}',token):
             raise ToolError('请使用本会话开发者说明中的 stage_session 绑定编号。')
@@ -517,78 +530,3 @@ def run_tool(name, args, *, client=None):
 for _entry in TOOLS:
     if _entry['name'] in ('proposal_source','proposal_reflect','proposal_record','proposal_upload'):
         _entry['inputSchema']['properties']['version']=VERSION
-
-
-def dispatch(message, *, tools=TOOLS, runner=run_tool):
-    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-        return error(None, -32600, "Invalid Request")
-    if "id" not in message:
-        return None
-    rid = message["id"]
-    method = message.get("method")
-    params = message.get("params", {})
-    if not isinstance(params, dict):
-        return error(rid, -32602, "Invalid params")
-    if method == "initialize":
-        versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-        offered = params.get("protocolVersion")
-        result = {"protocolVersion": offered if offered in versions else versions[0],
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": APP_NAME, "version": "2.0.0"},
-                  "instructions": "优先使用已注入的辅导规则、阶段绑定和接续包；相同版本不重复读取。"
-                  "缺少上下文时才读取，更新检查传known_hash。只保存实质增量；本人确认和提交不可代办。"}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": tools}
-    elif method == "tools/call":
-        try:
-            value = runner(params.get("name"), params.get("arguments", {}))
-            result = {"content": [{"type": "text", "text": value if isinstance(value, str) else encode(value)}]}
-        except (ToolError, OSError, ValueError, sqlite3.Error) as exc:
-            result = {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
-    else:
-        return error(rid, -32601, "Method not found")
-    return {"jsonrpc": "2.0", "id": rid, "result": result}
-
-
-def error(rid, code, message):
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
-
-
-def serve(*, tools=TOOLS, runner=run_tool):
-    for line in sys.stdin.buffer:
-        try:
-            reply = dispatch(json.loads(line), tools=tools, runner=runner)
-        except (UnicodeError, ValueError):
-            reply = error(None, -32700, "Parse error")
-        if reply is not None:
-            sys.stdout.buffer.write((encode(reply) + "\n").encode("utf-8"))
-            sys.stdout.buffer.flush()
-
-
-def connect(origin, username):
-    client = Client(origin)
-    username = username or input("网站账号：").strip()
-    login = client.request("/api/login", {"username": username, "password": getpass.getpass("密码：")})
-    folder = client_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    binding = {"server": client.origin, "account": login["user"]["id"], "token": login["token"]}
-    with tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as tmp:
-        tmp.write(encode(binding))
-    os.replace(tmp.name, folder / "connection.json")
-    print("已连接账号 " + username + "。现在可以从网站打开 Codex 继续讨论。")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["serve", "connect"], nargs="?", default="serve")
-    parser.add_argument("--server", default=DEFAULT_SERVER)
-    parser.add_argument("--username")
-    options = parser.parse_args()
-    if options.action == "connect":
-        try:
-            connect(options.server, options.username)
-        except (ToolError, OSError) as exc:
-            sys.exit(str(exc))
-    else:
-        serve()
