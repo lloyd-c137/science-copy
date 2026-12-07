@@ -149,19 +149,26 @@ def init_db(path, demo=True):
         c.executescript("""
           CREATE TABLE IF NOT EXISTS agent_clients(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,created REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS agent_identities(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),client_id TEXT NOT NULL,name TEXT NOT NULL,created REAL NOT NULL,last_used REAL,revoked REAL);
-          CREATE TABLE IF NOT EXISTS agent_authorizations(id TEXT PRIMARY KEY,client_id TEXT NOT NULL,user_id TEXT,agent_id TEXT,redirect_uri TEXT NOT NULL,redirect_explicit INTEGER NOT NULL,code_challenge TEXT NOT NULL,state TEXT,scopes TEXT NOT NULL,resource TEXT,created REAL NOT NULL,expires REAL NOT NULL,code_hash TEXT UNIQUE,code_expires REAL,approved INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS agent_authorizations(id TEXT PRIMARY KEY,client_id TEXT NOT NULL,user_id TEXT,agent_id TEXT,redirect_uri TEXT NOT NULL,redirect_explicit INTEGER NOT NULL,code_challenge TEXT NOT NULL,state TEXT,scopes TEXT NOT NULL,resource TEXT,created REAL NOT NULL,expires REAL NOT NULL,code_hash TEXT UNIQUE,code_expires REAL,approved INTEGER NOT NULL DEFAULT 0,consent_csrf_hash TEXT);
           CREATE TABLE IF NOT EXISTS agent_tokens(token_hash TEXT PRIMARY KEY,family TEXT NOT NULL,kind TEXT NOT NULL,client_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),agent_id TEXT NOT NULL REFERENCES agent_identities(id),scopes TEXT NOT NULL,resource TEXT NOT NULL,expires REAL NOT NULL,revoked REAL);
           CREATE INDEX IF NOT EXISTS agent_tokens_family ON agent_tokens(family);
           CREATE TABLE IF NOT EXISTS research_sessions(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),project_id TEXT NOT NULL REFERENCES projects(id),branch_id TEXT NOT NULL,stage_instance_id TEXT NOT NULL,created REAL NOT NULL,last_used REAL,ended REAL);
-          CREATE TABLE IF NOT EXISTS agent_sync_grants(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),project_id TEXT NOT NULL REFERENCES projects(id),branch_id TEXT NOT NULL,stage_instance_id TEXT NOT NULL,thread_id TEXT NOT NULL,granted REAL NOT NULL,revoked REAL,research_session_id TEXT,UNIQUE(agent_id,thread_id));
+          CREATE TABLE IF NOT EXISTS agent_sync_grants(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),project_id TEXT NOT NULL REFERENCES projects(id),branch_id TEXT NOT NULL,stage_instance_id TEXT NOT NULL,thread_id TEXT NOT NULL,granted REAL NOT NULL,revoked REAL,research_session_id TEXT,boundary_message_id TEXT,boundary_ordinal INTEGER,UNIQUE(agent_id,thread_id));
           CREATE TABLE IF NOT EXISTS agent_sync_credentials(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),token_hash TEXT NOT NULL UNIQUE,created REAL NOT NULL,revoked REAL);
-          CREATE TABLE IF NOT EXISTS agent_sync_requests(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),thread_id TEXT NOT NULL,created REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',project_id TEXT,branch_id TEXT,stage_instance_id TEXT,UNIQUE(agent_id,thread_id));
+          CREATE TABLE IF NOT EXISTS agent_sync_requests(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),thread_id TEXT NOT NULL,created REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',project_id TEXT,branch_id TEXT,stage_instance_id TEXT,boundary_message_id TEXT,boundary_ordinal INTEGER,UNIQUE(agent_id,thread_id));
           CREATE TABLE IF NOT EXISTS agent_sync_messages(grant_id TEXT NOT NULL REFERENCES agent_sync_grants(id),message_id TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('user','assistant')),text TEXT NOT NULL,source_time TEXT NOT NULL,ordinal INTEGER NOT NULL,source TEXT NOT NULL DEFAULT 'codex',project_id TEXT,branch_id TEXT,stage_instance_id TEXT,research_session_id TEXT,PRIMARY KEY(grant_id,message_id));
         """)
         grant_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_grants)')}
         if 'last_sync' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN last_sync REAL')
         if 'synced_count' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN synced_count INTEGER NOT NULL DEFAULT 0')
         if 'research_session_id' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN research_session_id TEXT')
+        if 'boundary_message_id' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN boundary_message_id TEXT')
+        if 'boundary_ordinal' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN boundary_ordinal INTEGER')
+        request_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_requests)')}
+        if 'boundary_message_id' not in request_columns: c.execute('ALTER TABLE agent_sync_requests ADD COLUMN boundary_message_id TEXT')
+        if 'boundary_ordinal' not in request_columns: c.execute('ALTER TABLE agent_sync_requests ADD COLUMN boundary_ordinal INTEGER')
+        auth_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_authorizations)')}
+        if 'consent_csrf_hash' not in auth_columns: c.execute('ALTER TABLE agent_authorizations ADD COLUMN consent_csrf_hash TEXT')
         message_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_messages)')}
         if 'source' not in message_columns: c.execute("ALTER TABLE agent_sync_messages ADD COLUMN source TEXT NOT NULL DEFAULT 'codex'")
         for name in ('project_id','branch_id','stage_instance_id','research_session_id'):
@@ -171,6 +178,12 @@ def init_db(path, demo=True):
             branch_id=COALESCE(branch_id,(SELECT branch_id FROM agent_sync_grants WHERE id=grant_id)),
             stage_instance_id=COALESCE(stage_instance_id,(SELECT stage_instance_id FROM agent_sync_grants WHERE id=grant_id)),
             research_session_id=COALESCE(research_session_id,(SELECT research_session_id FROM agent_sync_grants WHERE id=grant_id))''')
+        # Freeze pre-upgrade grants at their last already archived message. Never
+        # infer permission to append later messages to a historic research scope.
+        c.execute('''UPDATE agent_sync_grants SET
+            boundary_ordinal=(SELECT MAX(ordinal) FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id),
+            boundary_message_id=(SELECT message_id FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id ORDER BY ordinal DESC,message_id LIMIT 1)
+            WHERE boundary_ordinal IS NULL AND EXISTS(SELECT 1 FROM agent_sync_messages WHERE grant_id=agent_sync_grants.id)''')
 
 def public_user(row):
     return {k:row[k] for k in ("id","name","role","username")}
@@ -531,32 +544,55 @@ class Handler(BaseHTTPRequestHandler):
         if path in ('/api/agent/conversation-sync/register','/api/agent/conversation-sync/grants','/api/agent/conversation-sync/upload'):
             auth=self.headers.get('Authorization','')
             raw=auth[7:] if auth.startswith('Bearer ') else ''
-            credential=c.execute("SELECT sc.agent_id,sc.user_id,a.revoked AS agent_revoked,x.enabled FROM agent_sync_credentials sc JOIN agent_identities a ON a.id=sc.agent_id JOIN v2_user_status x ON x.user=sc.user_id WHERE sc.token_hash=? AND sc.revoked IS NULL",(hashlib.sha256(raw.encode()).hexdigest(),)).fetchone() if raw else None
-            if not credential or credential['agent_revoked'] or not credential['enabled']:
+            credential=c.execute("SELECT sc.agent_id,sc.user_id,a.revoked AS agent_revoked,x.enabled,u.role FROM agent_sync_credentials sc JOIN agent_identities a ON a.id=sc.agent_id JOIN v2_user_status x ON x.user=sc.user_id JOIN users u ON u.id=sc.user_id WHERE sc.token_hash=? AND sc.revoked IS NULL",(hashlib.sha256(raw.encode()).hexdigest(),)).fetchone() if raw else None
+            if not credential or credential['agent_revoked'] or not credential['enabled'] or credential['role']!='student':
                 raise Problem(401,'Codex 同步授权无效或已撤销。')
             aid,owner=credential['agent_id'],credential['user_id']
             if path.endswith('/register') and is_post:
                 thread=clean(b.get('thread_id'))
                 if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',thread): raise Problem(422,'Codex 会话 ID 无效。')
+                boundary_id=b.get('boundary_message_id'); boundary_ordinal=b.get('boundary_ordinal')
+                if not isinstance(boundary_id,str) or not 1<=len(boundary_id)<=256 or type(boundary_ordinal) is not int or boundary_ordinal<0:
+                    raise Problem(422,'Codex 会话必须提供可见对话的最后消息 ID 和顺序边界；无法识别时请开启新教学 Thread。')
+                existing=c.execute('''SELECT agent_id FROM agent_sync_requests WHERE thread_id=? UNION SELECT agent_id FROM agent_sync_grants WHERE thread_id=? LIMIT 1''',(thread,thread)).fetchone()
+                if existing and existing['agent_id']!=aid:
+                    raise Problem(409,'此 Codex Thread 已归属其他 Agent；请开启新的教学 Thread。')
                 rid='SR'+hashlib.sha256((aid+'\0'+thread).encode()).hexdigest()[:32]
-                c.execute("INSERT OR IGNORE INTO agent_sync_requests(id,agent_id,user_id,thread_id,created,status) VALUES(?,?,?,?,?,'PENDING')",(rid,aid,owner,thread,time.time()))
+                c.execute("INSERT OR IGNORE INTO agent_sync_requests(id,agent_id,user_id,thread_id,created,status,boundary_message_id,boundary_ordinal) VALUES(?,?,?,?,?,'PENDING',?,?)",(rid,aid,owner,thread,time.time(),boundary_id,boundary_ordinal))
+                # Pre-upgrade pending requests had no frozen range. Give them a
+                # boundary once, at the next explicit user opt-in, then keep it.
+                c.execute('UPDATE agent_sync_requests SET boundary_message_id=?,boundary_ordinal=? WHERE id=? AND status=\'PENDING\' AND boundary_ordinal IS NULL',(boundary_id,boundary_ordinal,rid))
                 request_row=c.execute('SELECT status FROM agent_sync_requests WHERE id=?',(rid,)).fetchone()
                 if request_row['status']=='REJECTED': raise Problem(403,'学生已拒绝此教学对话同步。')
                 if request_row['status']=='APPROVED':
                     grant=c.execute('SELECT revoked FROM agent_sync_grants WHERE agent_id=? AND thread_id=?',(aid,thread)).fetchone()
                     if grant and grant['revoked'] is not None:
                         c.execute("UPDATE agent_sync_requests SET status='PENDING',created=? WHERE id=? AND status='APPROVED'",(time.time(),rid))
-                        return {'request_id':rid,'status':'PENDING'}
-                return {'request_id':rid,'status':request_row['status']}
+                        request_row={'status':'PENDING'}
+                detail=c.execute('SELECT boundary_message_id,boundary_ordinal,project_id,branch_id,stage_instance_id FROM agent_sync_requests WHERE id=?',(rid,)).fetchone()
+                return {'request_id':rid,'status':request_row['status'],**dict(detail)}
             if path.endswith('/grants') and not is_post:
-                grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,research_session_id,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? AND revoked IS NULL ORDER BY granted DESC",(aid,))]
+                grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,research_session_id,boundary_message_id,boundary_ordinal,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? AND revoked IS NULL ORDER BY granted DESC",(aid,))]
                 return {'grants':grants}
             if path.endswith('/upload') and is_post:
                 thread=clean(b.get('thread_id'));messages=b.get('messages')
                 if not isinstance(messages,list) or len(messages)>2000: raise Problem(422,'同步消息列表无效。')
-                grant=c.execute("SELECT g.*,b.status AS branch_status,b.current_stage,si.stage AS bound_stage,si.status AS stage_status,a.revoked AS agent_revoked,x.enabled FROM agent_sync_grants g JOIN v2_branches b ON b.id=g.branch_id AND b.project=g.project_id JOIN v2_stage_instances si ON si.id=g.stage_instance_id AND si.branch=g.branch_id JOIN agent_identities a ON a.id=g.agent_id JOIN v2_user_status x ON x.user=g.user_id WHERE g.agent_id=? AND g.user_id=? AND g.thread_id=? AND g.revoked IS NULL",(aid,owner,thread)).fetchone()
-                active=bool(grant and not grant['agent_revoked'] and grant['enabled'] and grant['branch_status']=='ACTIVE' and grant['current_stage']==grant['bound_stage'] and grant['stage_status']=='IN_PROGRESS')
-                if not active: raise Problem(403,'此 Codex 会话没有有效的学生同步授权或其研究阶段已结束。')
+                grant=c.execute("""SELECT g.*,a.revoked AS agent_revoked,x.enabled,u.role,rs.agent_id AS rs_agent,rs.user_id AS rs_user,
+                    rs.project_id AS rs_project,rs.branch_id AS rs_branch,rs.stage_instance_id AS rs_stage,
+                    p.student AS project_student,vas.student AS assigned_student
+                    FROM agent_sync_grants g JOIN v2_branches b ON b.id=g.branch_id AND b.project=g.project_id
+                    JOIN v2_stage_instances si ON si.id=g.stage_instance_id AND si.branch=g.branch_id
+                    JOIN agent_identities a ON a.id=g.agent_id JOIN v2_user_status x ON x.user=g.user_id
+                    JOIN users u ON u.id=g.user_id JOIN projects p ON p.id=g.project_id
+                    JOIN v2_activity_students vas ON vas.activity=p.activity AND vas.student=p.student
+                    JOIN research_sessions rs ON rs.id=g.research_session_id
+                    WHERE g.agent_id=? AND g.user_id=? AND g.thread_id=? AND g.revoked IS NULL""",(aid,owner,thread)).fetchone()
+                if (not grant or grant['agent_revoked'] or not grant['enabled'] or grant['role']!='student' or
+                    grant['project_student']!=owner or grant['assigned_student']!=owner or grant['rs_agent']!=aid or
+                    grant['rs_user']!=owner or grant['rs_project']!=grant['project_id'] or
+                    grant['rs_branch']!=grant['branch_id'] or grant['rs_stage']!=grant['stage_instance_id'] or
+                    not grant['boundary_message_id'] or grant['boundary_ordinal'] is None):
+                    raise Problem(403,'此 Codex Thread 没有有效、明确范围的学生同步授权。')
                 before=c.total_changes
                 for ordinal,message in enumerate(messages):
                     if not isinstance(message,dict): raise Problem(422,'消息格式无效。')
@@ -564,6 +600,12 @@ class Handler(BaseHTTPRequestHandler):
                     ordinal=message.get('ordinal')
                     if not isinstance(mid,str) or not 1<=len(mid)<=256 or role not in ('user','assistant') or not isinstance(text,str) or not text.strip() or len(text)>100000 or not isinstance(time_value,str) or len(time_value)>64 or type(ordinal) is not int or ordinal<0:
                         raise Problem(422,'同步消息只允许真实可见的用户和最终助理文本、消息 ID 与时间。')
+                    if ordinal>grant['boundary_ordinal'] or (ordinal==grant['boundary_ordinal'] and mid!=grant['boundary_message_id']):
+                        raise Problem(409,'消息超出此 Thread 首次授权时的历史边界；请为新研究阶段开启新的教学 Thread。')
+                    same_order=c.execute('SELECT message_id FROM agent_sync_messages WHERE grant_id=? AND ordinal=?',(grant['id'],ordinal)).fetchone()
+                    same_id=c.execute('SELECT ordinal FROM agent_sync_messages WHERE grant_id=? AND message_id=?',(grant['id'],mid)).fetchone()
+                    if (same_order and same_order['message_id']!=mid) or (same_id and same_id['ordinal']!=ordinal):
+                        raise Problem(409,'Codex 消息 ID 与原始顺序不一致，此 Thread 的历史归属保持不变。')
                     c.execute("INSERT OR IGNORE INTO agent_sync_messages(grant_id,message_id,role,text,source_time,ordinal,source,project_id,branch_id,stage_instance_id,research_session_id) VALUES(?,?,?,?,?,?,'codex',?,?,?,?)",(grant['id'],mid,role,text,time_value,ordinal,grant['project_id'],grant['branch_id'],grant['stage_instance_id'],grant['research_session_id']))
                 added=c.total_changes-before
                 count=c.execute('SELECT COUNT(*) FROM agent_sync_messages WHERE grant_id=?',(grant['id'],)).fetchone()[0]
@@ -591,6 +633,8 @@ class Handler(BaseHTTPRequestHandler):
                 allowed=bool(c.execute('SELECT 1 FROM files WHERE id=? AND project=?', (path.rsplit('/',1)[-1],coach_scope['project'])).fetchone())
             if not allowed:
                 raise Problem(403, '导师凭证只能访问绑定的学生项目。')
+            if is_post:
+                raise Problem(403, '旧 Coach Session 已停用写入权限。请由学生本人在网页操作，Agent 需使用 Remote MCP Research Session。')
         scope=c.execute("SELECT project FROM scoped_sessions WHERE token=?",(self.token_hash,)).fetchone()
         if scope:
             pid=scope["project"]
@@ -619,8 +663,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.agent_access or user['role']!='student': raise Problem(403,'请由学生本人登录后查看对话同步授权。')
             aid=sync_status_match[1]
             if not c.execute('SELECT 1 FROM agent_identities WHERE id=? AND user_id=?',(aid,user['id'])).fetchone(): raise Problem(404,'找不到此 Agent。')
-            pending=[dict(r) for r in c.execute("SELECT id,thread_id,created FROM agent_sync_requests WHERE agent_id=? AND status='PENDING' ORDER BY created",(aid,))]
-            grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,granted,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? ORDER BY granted DESC",(aid,))]
+            pending=[dict(r) for r in c.execute("SELECT id,thread_id,created,project_id,branch_id,stage_instance_id,boundary_message_id,boundary_ordinal FROM agent_sync_requests WHERE agent_id=? AND status='PENDING' ORDER BY created",(aid,))]
+            grants=[dict(r) for r in c.execute("SELECT id,thread_id,project_id,branch_id,stage_instance_id,boundary_message_id,boundary_ordinal,granted,last_sync,synced_count,revoked FROM agent_sync_grants WHERE agent_id=? ORDER BY granted DESC",(aid,))]
             enabled=c.execute('SELECT 1 FROM agent_sync_credentials WHERE agent_id=? AND revoked IS NULL',(aid,)).fetchone()
             return {'enabled':bool(enabled),'pending':pending,'grants':grants}
         sync_credential_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-credential',path)
@@ -647,21 +691,35 @@ class Handler(BaseHTTPRequestHandler):
             request_row=c.execute("SELECT * FROM agent_sync_requests WHERE id=? AND agent_id=? AND user_id=? AND status='PENDING'",(rid,aid,user['id'])).fetchone()
             if not request_row: raise Problem(404,'找不到待授权的 Codex 会话。')
             pid,bid,iid=(clean(b.get(k)) for k in ('project_id','branch_id','stage_instance_id'))
+            if not request_row['boundary_message_id'] or request_row['boundary_ordinal'] is None:
+                raise Problem(409,'此请求缺少明确的历史消息边界，请在 Codex 开启新的教学 Thread 后重新登记。')
             owned=c.execute("SELECT 1 FROM projects p JOIN v2_activity_students x ON x.activity=p.activity AND x.student=p.student WHERE p.id=? AND p.student=?",(pid,user['id'])).fetchone()
             branch=c.execute("SELECT * FROM v2_branches WHERE id=? AND project=?",(bid,pid)).fetchone()
             instance=c.execute("SELECT * FROM v2_stage_instances WHERE id=? AND branch=?",(iid,bid)).fetchone()
             if not owned or not branch or not instance: raise Problem(404,'所选项目、分支或阶段不存在。')
-            if branch['status']!='ACTIVE' or branch['current_stage']!=instance['stage'] or instance['status']!='IN_PROGRESS': raise Problem(409,'同步只能授权到活动分支的当前进行中阶段。')
-            sid='RS'+secrets.token_urlsafe(24);gid='SG'+secrets.token_hex(18);stamp=time.time()
-            c.execute("INSERT INTO research_sessions(id,agent_id,user_id,project_id,branch_id,stage_instance_id,created,last_used) VALUES(?,?,?,?,?,?,?,?)",(sid,aid,user['id'],pid,bid,iid,stamp,stamp))
-            prior=c.execute('SELECT id,revoked FROM agent_sync_grants WHERE agent_id=? AND thread_id=?',(aid,request_row['thread_id'])).fetchone()
+            prior=c.execute('SELECT * FROM agent_sync_grants WHERE thread_id=?',(request_row['thread_id'],)).fetchone()
+            if prior and (prior['agent_id']!=aid or prior['user_id']!=user['id']):
+                raise Problem(409,'此 Codex Thread 已归属其他 Agent 或学生；请开启新的教学 Thread。')
+            stamp=time.time()
             if prior:
                 if prior['revoked'] is None: raise Problem(409,'此 Codex 会话已经处于同步授权状态。')
-                gid=prior['id']
-                c.execute('UPDATE agent_sync_grants SET project_id=?,branch_id=?,stage_instance_id=?,granted=?,revoked=NULL,last_sync=NULL,synced_count=0,research_session_id=? WHERE id=? AND revoked IS NOT NULL',(pid,bid,iid,stamp,sid,gid))
+                if (prior['project_id'],prior['branch_id'],prior['stage_instance_id'])!=(pid,bid,iid):
+                    raise Problem(409,'恢复授权只能沿用原项目、分支和阶段；请为新研究上下文开启新的教学 Thread。')
+                if (prior['boundary_message_id'],prior['boundary_ordinal'])!=(request_row['boundary_message_id'],request_row['boundary_ordinal']):
+                    raise Problem(409,'恢复授权不得扩大原 Thread 的历史消息范围。')
+                if (request_row['project_id'],request_row['branch_id'],request_row['stage_instance_id'])!=(pid,bid,iid):
+                    raise Problem(409,'恢复授权请求与原研究归属不一致。')
+                gid=prior['id'];sid=prior['research_session_id']
+                c.execute('UPDATE agent_sync_grants SET revoked=NULL WHERE id=? AND revoked IS NOT NULL',(gid,))
             else:
-                c.execute("INSERT INTO agent_sync_grants(id,agent_id,user_id,project_id,branch_id,stage_instance_id,thread_id,granted,research_session_id) VALUES(?,?,?,?,?,?,?,?,?)",(gid,aid,user['id'],pid,bid,iid,request_row['thread_id'],stamp,sid))
-            c.execute("UPDATE agent_sync_requests SET status='APPROVED',project_id=?,branch_id=?,stage_instance_id=? WHERE id=?",(pid,bid,iid,rid))
+                conflict=c.execute('SELECT 1 FROM agent_sync_requests WHERE thread_id=? AND agent_id<>? LIMIT 1',(request_row['thread_id'],aid)).fetchone()
+                if conflict: raise Problem(409,'此 Codex Thread 已登记给其他 Agent；请开启新的教学 Thread。')
+                if request_row['project_id'] and (request_row['project_id'],request_row['branch_id'],request_row['stage_instance_id'])!=(pid,bid,iid):
+                    raise Problem(409,'此 Codex Thread 的研究归属已冻结；请为新研究上下文开启新的教学 Thread。')
+                sid='RS'+secrets.token_urlsafe(24);gid='SG'+secrets.token_hex(18)
+                c.execute("INSERT INTO research_sessions(id,agent_id,user_id,project_id,branch_id,stage_instance_id,created,last_used) VALUES(?,?,?,?,?,?,?,?)",(sid,aid,user['id'],pid,bid,iid,stamp,stamp))
+                c.execute("INSERT INTO agent_sync_grants(id,agent_id,user_id,project_id,branch_id,stage_instance_id,thread_id,granted,research_session_id,boundary_message_id,boundary_ordinal) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(gid,aid,user['id'],pid,bid,iid,request_row['thread_id'],stamp,sid,request_row['boundary_message_id'],request_row['boundary_ordinal']))
+            c.execute("UPDATE agent_sync_requests SET status='APPROVED',project_id=?,branch_id=?,stage_instance_id=? WHERE id=? AND status='PENDING'",(pid,bid,iid,rid))
             return {'id':gid,'thread_id':request_row['thread_id'],'project_id':pid,'branch_id':bid,'stage_instance_id':iid,'research_session_id':sid,'approved':True}
         sync_reject_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-requests/([A-Za-z0-9_-]+)/reject',path)
         if sync_reject_match and is_post:
@@ -1157,9 +1215,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(upstream.status,upstream.reason)
             response_headers=upstream.getheaders()
             content_type=next((v for k,v in response_headers if k.lower()=='content-type'),'application/octet-stream')
-            passthrough={'content-type','location','www-authenticate','mcp-session-id','mcp-protocol-version','cache-control','pragma','access-control-allow-origin','access-control-allow-headers','access-control-allow-methods'}
+            passthrough={'content-type','location','www-authenticate','set-cookie','mcp-session-id','mcp-protocol-version','cache-control','pragma','content-security-policy','x-content-type-options','x-frame-options','referrer-policy','strict-transport-security','access-control-allow-origin','access-control-allow-headers','access-control-allow-methods'}
+            forwarded=set()
             for key,value in response_headers:
-                if key.lower() in passthrough: self.send_header(key,value)
+                if key.lower() in passthrough:
+                    self.send_header(key,value);forwarded.add(key.lower())
             if 'text/event-stream' in content_type:
                 self.send_header('Connection','close')
                 self.end_headers()
@@ -1171,7 +1231,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 data=upstream.read()
                 self.send_header('Content-Length',str(len(data)))
-                self.send_header('Cache-Control','no-store')
+                if 'cache-control' not in forwarded: self.send_header('Cache-Control','no-store')
+                if getattr(self.server,'agent_origin','').startswith('https://') and 'strict-transport-security' not in forwarded:
+                    self.send_header('Strict-Transport-Security','max-age=31536000')
                 self.end_headers()
                 if data:self.wfile.write(data)
         except (OSError,http.client.HTTPException,ConnectionResetError,BrokenPipeError):

@@ -123,6 +123,7 @@ class Provider(OAuthAuthorizationServerProvider):
 
     async def exchange_refresh_token(self, client, refresh_token, scopes):
         with closing(self.db()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT * FROM agent_tokens WHERE token_hash=?", (digest(refresh_token.token),)).fetchone()
             if not row or row["expires"] <= time.time():
                 raise TokenError("invalid_grant", "Refresh token is invalid or revoked.")
@@ -135,16 +136,16 @@ class Provider(OAuthAuthorizationServerProvider):
             if scopes and not set(scopes).issubset(json.loads(row["scopes"])):
                 raise TokenError("invalid_scope", "Refresh cannot expand the granted scope.")
             c.execute("UPDATE agent_tokens SET revoked=? WHERE family=?", (time.time(), row["family"]))
-            user = c.execute("SELECT enabled FROM v2_user_status WHERE user=?", (row["user_id"],)).fetchone()
+            user = c.execute("SELECT s.enabled,u.role FROM v2_user_status s JOIN users u ON u.id=s.user WHERE s.user=?", (row["user_id"],)).fetchone()
             agent = c.execute("SELECT revoked FROM agent_identities WHERE id=?", (row["agent_id"],)).fetchone()
-            if not user or not user[0] or not agent or agent[0]:
+            if not user or not user["enabled"] or user["role"] != "student" or not agent or agent[0]:
                 raise TokenError("invalid_grant", "The account or Agent authorization is no longer active.")
             return self._issue(c, client_id=client.client_id, user_id=row["user_id"], agent_id=row["agent_id"], scopes=json.loads(row["scopes"]), resource=row["resource"], family=row["family"])
 
     async def load_access_token(self, token):
         with closing(self.db()) as c, c:
-            row = c.execute("SELECT t.*,a.revoked AS agent_revoked,s.enabled FROM agent_tokens t JOIN agent_identities a ON a.id=t.agent_id JOIN v2_user_status s ON s.user=t.user_id WHERE t.token_hash=? AND t.kind='access'", (digest(token),)).fetchone()
-        if not row or row["revoked"] or row["agent_revoked"] or not row["enabled"] or row["expires"] <= time.time():
+            row = c.execute("SELECT t.*,a.revoked AS agent_revoked,s.enabled,u.role FROM agent_tokens t JOIN agent_identities a ON a.id=t.agent_id JOIN v2_user_status s ON s.user=t.user_id JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.kind='access'", (digest(token),)).fetchone()
+        if not row or row["revoked"] or row["agent_revoked"] or not row["enabled"] or row["role"] != "student" or row["expires"] <= time.time():
             return None
         with closing(self.db()) as c, c:
             c.execute("UPDATE agent_identities SET last_used=? WHERE id=? AND revoked IS NULL", (time.time(), row["agent_id"]))
@@ -158,16 +159,22 @@ class Provider(OAuthAuthorizationServerProvider):
 
 
 def make_consent_handler(provider: Provider):
+    def csrf_cookie_name(rid):
+        return "agent_consent_" + hashlib.sha256(rid.encode()).hexdigest()[:20]
+
+    def csrf_binding(rid, session_token, csrf):
+        return digest(rid + "\0" + digest(session_token) + "\0" + csrf)
+
     async def consent(request: Request):
         rid = request.query_params.get("request", "")
         with closing(provider.db()) as c:
             row = c.execute("SELECT r.*,c.metadata FROM agent_authorizations r JOIN agent_clients c ON c.id=r.client_id WHERE r.id=? AND r.expires>? AND r.approved=0", (rid, time.time())).fetchone()
-            user = None
             raw = request.cookies.get("coach_session", "")
+            user = None
             if raw:
                 user = c.execute("SELECT u.id,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user JOIN v2_user_status x ON x.user=u.id AND x.enabled=1 WHERE s.token=? AND s.expires>?", (digest(raw), time.time())).fetchone()
         if not row:
-            return HTMLResponse("授权请求已过期，请回到 Agent 重试。", status_code=410)
+            return HTMLResponse("授权请求已过期或已处理，请回到 Agent 重试。", status_code=410)
         client = json.loads(row["metadata"])
         agent_name = html.escape(client.get("client_name") or "科研助理")
         if request.method == "POST":
@@ -176,32 +183,68 @@ def make_consent_handler(provider: Provider):
             if user["role"] != "student":
                 return HTMLResponse("Agent 目前只允许绑定学生账号。", status_code=403)
             form = await request.form()
-            if form.get("decision") != "approve":
-                params={"error":"access_denied"}
-                if row["state"] is not None: params["state"]=row["state"]
-                return RedirectResponse(str(row["redirect_uri"])+("&" if "?" in row["redirect_uri"] else "?")+urlencode(params),status_code=303)
+            csrf = request.cookies.get(csrf_cookie_name(rid), "")
+            supplied = form.get("csrf", "")
+            if (not csrf or not supplied or not secrets.compare_digest(csrf, supplied) or
+                not secrets.compare_digest(row["consent_csrf_hash"] or "", csrf_binding(rid, raw, csrf))):
+                return HTMLResponse("授权页面已失效或请求来源无法验证，请重新打开授权页面。", status_code=403)
+            decision = form.get("decision")
+            if decision not in ("approve", "deny"):
+                return HTMLResponse("授权操作无效。", status_code=400)
             requested = set(json.loads(row["scopes"]))
-            approved = requested & {s for s in RESEARCH_SCOPES if form.get("scope_" + s) == "on"}
-            if "research:read" not in approved:
+            approved = requested & {scope for scope in RESEARCH_SCOPES if form.get("scope_" + scope) == "on"}
+            if decision == "approve" and "research:read" not in approved:
                 return HTMLResponse("必须至少授权研究只读范围。", status_code=400)
-            agent_id = "AG" + secrets.token_hex(16)
-            code = secrets.token_urlsafe(32)
+            agent_id = "AG" + secrets.token_hex(16) if decision == "approve" else None
+            code = secrets.token_urlsafe(32) if decision == "approve" else None
+            now = time.time()
             with closing(provider.db()) as c, c:
-                changed = c.execute("UPDATE agent_authorizations SET user_id=?,agent_id=?,scopes=?,code_hash=?,code_expires=?,approved=1 WHERE id=? AND approved=0", (user["id"], agent_id, json.dumps(sorted(approved)), digest(code), time.time()+120, rid))
-                if changed.rowcount != 1:
-                    return HTMLResponse("授权请求已被处理，请回到 Agent 重试。", status_code=409)
-                c.execute("INSERT INTO agent_identities(id,user_id,client_id,name,created) VALUES(?,?,?,?,?)", (agent_id, user["id"], row["client_id"], client.get("client_name") or "科研助理", time.time()))
-            params = {"code": code}
-            if row["state"] is not None: params["state"] = row["state"]
-            return RedirectResponse(str(row["redirect_uri"]) + ("&" if "?" in row["redirect_uri"] else "?") + urlencode(params), status_code=303)
+                c.execute("BEGIN IMMEDIATE")
+                current = c.execute("""SELECT u.id,u.role FROM sessions s JOIN users u ON u.id=s.user
+                    JOIN v2_user_status x ON x.user=u.id AND x.enabled=1 WHERE s.token=? AND s.expires>?""", (digest(raw), now)).fetchone()
+                current_request = c.execute("SELECT * FROM agent_authorizations WHERE id=? AND expires>? AND approved=0", (rid, now)).fetchone()
+                valid = bool(current_request and current and current["role"] == "student" and
+                    secrets.compare_digest(current_request["consent_csrf_hash"] or "", csrf_binding(rid, raw, csrf)))
+                if not valid:
+                    return HTMLResponse("授权请求已过期、已处理或当前账号已失效，请重新连接。", status_code=409)
+                if decision == "deny":
+                    changed = c.execute("UPDATE agent_authorizations SET user_id=?,approved=3,consent_csrf_hash=NULL WHERE id=? AND approved=0 AND expires>?", (current["id"], rid, now))
+                else:
+                    changed = c.execute("UPDATE agent_authorizations SET user_id=?,agent_id=?,scopes=?,code_hash=?,code_expires=?,approved=1,consent_csrf_hash=NULL WHERE id=? AND approved=0 AND expires>?", (current["id"], agent_id, json.dumps(sorted(approved)), digest(code), now+120, rid, now))
+                    if changed.rowcount == 1:
+                        c.execute("INSERT INTO agent_identities(id,user_id,client_id,name,created) VALUES(?,?,?,?,?)", (agent_id, current["id"], row["client_id"], client.get("client_name") or "科研助理", now))
+            if changed.rowcount != 1:
+                return HTMLResponse("授权请求已被处理，请回到 Agent 重试。", status_code=409)
+            params = {"error":"access_denied"} if decision == "deny" else {"code":code}
+            if row["state"] is not None:
+                params["state"] = row["state"]
+            response = RedirectResponse(str(row["redirect_uri"]) + ("&" if "?" in row["redirect_uri"] else "?") + urlencode(params), status_code=303)
+            response.delete_cookie(csrf_cookie_name(rid), path="/oauth/consent")
+            return response
+
         scopes = json.loads(row["scopes"])
         scope_inputs = "".join(f'<label><input type="checkbox" name="scope_{html.escape(scope)}" checked> {html.escape(scope)}</label><br>' for scope in scopes)
         login = "" if user else '''<form id="site-login"><label>教学网站账号<input name="username" autocomplete="username" required></label><label>密码<input name="password" type="password" autocomplete="current-password" required></label><button>登录后继续授权</button></form><p>密码只提交到此官方教学网站，不会交给 Agent。</p>'''
         display = html.escape(user["name"]) if user else "未登录"
-        content = f'''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>授权 Agent · 开题手记</title><main style="font:16px system-ui;max-width:620px;margin:8vh auto;padding:28px;border:1px solid #ddd;border-radius:16px"><h1>连接科研 Agent</h1>{login}<p id="message"></p><p>客户端：<b>{agent_name}</b></p><p>当前账号：{display}（仅学生账号可授权）</p><form method="post">{scope_inputs}<p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></p></form></main><script>const f=document.querySelector('#site-login');if(f)f.onsubmit=async e=>{{e.preventDefault();const d=Object.fromEntries(new FormData(f));const r=await fetch('/api/login',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});if(r.ok)location.reload();else document.querySelector('#message').textContent='账号或密码不正确。'}}</script>'''
-        return HTMLResponse(content, headers={"Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+        csrf = ""
+        cookie_header = None
+        if user:
+            csrf = secrets.token_urlsafe(32)
+            with closing(provider.db()) as c, c:
+                changed = c.execute("UPDATE agent_authorizations SET consent_csrf_hash=? WHERE id=? AND approved=0 AND expires>?", (csrf_binding(rid, raw, csrf), rid, time.time()))
+                if changed.rowcount != 1:
+                    return HTMLResponse("授权请求已过期或已处理。", status_code=410)
+            cookie = f"{csrf_cookie_name(rid)}={csrf}; HttpOnly; SameSite=Strict; Path=/oauth/consent; Max-Age=600"
+            if provider.origin.startswith("https://"):
+                cookie += "; Secure"
+            cookie_header = cookie
+        consent_form = (f'<form method="post"><input type="hidden" name="csrf" value="{html.escape(csrf)}">{scope_inputs}<p><button name="decision" value="approve">授权</button> <button name="decision" value="deny">拒绝</button></p></form>' if user else "")
+        content = f'''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>授权 Agent · 开题手记</title><main style="font:16px system-ui;max-width:620px;margin:8vh auto;padding:28px;border:1px solid #ddd;border-radius:16px"><h1>连接科研助理</h1>{login}<p id="message"></p><p>客户端：<b>{agent_name}</b></p><p>当前账号：{display}（仅学生账号可授权）</p>{consent_form}</main><script>const f=document.querySelector('#site-login');if(f)f.onsubmit=async e=>{{e.preventDefault();const d=Object.fromEntries(new FormData(f));const r=await fetch('/api/login',{{method:'POST',credentials:'same-origin',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});if(r.ok)location.reload();else document.querySelector('#message').textContent='账号或密码不正确。'}}</script>'''
+        headers = {"Cache-Control":"no-store", "Content-Security-Policy":"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer"}
+        if cookie_header:
+            headers["Set-Cookie"] = cookie_header
+        return HTMLResponse(content, headers=headers)
     return consent
-
 
 def create_mcp_app(db_path, origin):
     provider = Provider(db_path, origin)

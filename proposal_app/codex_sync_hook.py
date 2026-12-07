@@ -69,7 +69,7 @@ def sync_approved(origin,token,home):
     result=call(origin,token,'/api/agent/conversation-sync/grants')
     if not result:
         return
-    authorized={row['thread_id'] for row in result.get('grants',[]) if not row.get('revoked')}
+    authorized={row['thread_id']:row for row in result.get('grants',[]) if not row.get('revoked') and row.get('boundary_message_id') and isinstance(row.get('boundary_ordinal'),int)}
     if not authorized:
         return
     root=home/'sessions'
@@ -83,6 +83,11 @@ def sync_approved(origin,token,home):
             if thread not in authorized:
                 continue
             messages=visible_messages(path,thread)
+            grant=authorized[thread]
+            boundary=grant['boundary_ordinal']
+            if boundary>=len(messages) or messages[boundary]['id']!=grant['boundary_message_id']:
+                continue
+            messages=[message for message in messages if message['ordinal']<=boundary]
             if messages:
                 upload_messages(origin,token,thread,messages)
         except (OSError,ValueError):
@@ -106,8 +111,10 @@ def main():
             try:
                 messages=visible_messages(Path(path),thread)
                 opted_in=any(message['role']=='user' and SYNC_OPT_IN in message['text'].splitlines() for message in messages)
-                if opted_in:
-                    call(origin,token,'/api/agent/conversation-sync/register',{'thread_id':thread})
+                if opted_in and messages:
+                    boundary=messages[-1]
+                    call(origin,token,'/api/agent/conversation-sync/register',{'thread_id':thread,
+                        'boundary_message_id':boundary['id'],'boundary_ordinal':boundary['ordinal']})
             except (OSError,ValueError):
                 pass
         if event.get('hook_event_name')=='Stop':

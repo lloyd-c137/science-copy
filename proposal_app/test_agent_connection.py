@@ -5,6 +5,7 @@ import http.client
 import json
 import secrets
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -94,12 +95,28 @@ class AgentConnection(unittest.TestCase):
         consent_path = urlsplit(authorized[1]["location"]).path + "?" + urlsplit(authorized[1]["location"]).query
         page = self.request("GET", consent_path)
         self.assertEqual(200, page[0])
+        self.assertIn("content-security-policy", page[1])
         login = self.request("POST", "/api/login", body={"username": "student", "password": "yanjiu123"})
         self.assertEqual(200, login[0])
         cookie = login[1]["set-cookie"].split(";", 1)[0]
+        consent_page = self.request("GET", consent_path, headers={"Cookie":cookie})
+        self.assertEqual(200,consent_page[0])
+        for header in ("content-security-policy","x-content-type-options","x-frame-options","referrer-policy","cache-control"):
+            self.assertIn(header,consent_page[1],f"{header} was lost by the public HTTP proxy")
+        self.assertIn("connect-src 'self'",consent_page[1]["content-security-policy"])
+        self.assertEqual("nosniff",consent_page[1]["x-content-type-options"])
+        self.assertEqual("DENY",consent_page[1]["x-frame-options"])
+        self.assertEqual("no-referrer",consent_page[1]["referrer-policy"])
+        csrf_match=re.search(rb'name="csrf" value="([^"]+)"',consent_page[2])
+        self.assertIsNotNone(csrf_match)
+        csrf=csrf_match.group(1).decode()
+        csrf_cookie=consent_page[1]["set-cookie"].split(";",1)[0]
+        stale_consent=self.request("POST",consent_path,headers={"Cookie":cookie},form=True,
+            body={"decision":"approve","csrf":csrf,"scope_research:read":"on"})
+        self.assertEqual(403,stale_consent[0])
         approved = self.request("POST", consent_path,
-            headers={"Cookie": cookie}, form=True,
-            body={"decision": "approve", "scope_research:read": "on", "scope_research:write": "on"})
+            headers={"Cookie": cookie+"; "+csrf_cookie}, form=True,
+            body={"decision": "approve", "csrf":csrf,"scope_research:read": "on", "scope_research:write": "on"})
         self.assertEqual(303, approved[0], approved[2])
         code = dict(item.split("=", 1) for item in urlsplit(approved[1]["location"]).query.split("&"))["code"]
         bad_pkce = self.request("POST", "/token", form=True, body={"grant_type": "authorization_code", "client_id": client_id,
@@ -112,6 +129,20 @@ class AgentConnection(unittest.TestCase):
         tokens = self.json_body(token_response)
         access, refresh = tokens["access_token"], tokens["refresh_token"]
         auth_header = {"Authorization": "Bearer " + access}
+
+        # Denial is terminal, consumes the consent request, and cannot be replayed.
+        deny_query=urlencode({"response_type":"code","client_id":client_id,"redirect_uri":redirect_uri,
+            "code_challenge":challenge,"code_challenge_method":"S256","state":"deny-state",
+            "resource":self.origin+"/mcp","scope":"research:read"})
+        deny_auth=self.request("GET","/authorize?"+deny_query)
+        deny_path=urlsplit(deny_auth[1]["location"]).path+"?"+urlsplit(deny_auth[1]["location"]).query
+        deny_page=self.request("GET",deny_path,headers={"Cookie":cookie})
+        deny_csrf=re.search(rb'name="csrf" value="([^"]+)"',deny_page[2]).group(1).decode()
+        deny_cookie=deny_page[1]["set-cookie"].split(";",1)[0]
+        denied=self.request("POST",deny_path,headers={"Cookie":cookie+"; "+deny_cookie},form=True,body={"decision":"deny","csrf":deny_csrf})
+        self.assertEqual(303,denied[0])
+        self.assertIn("access_denied",denied[1]["location"])
+        self.assertEqual(410,self.request("GET",deny_path)[0])
 
         def mcp(payload, session=None):
             headers = {**auth_header, "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
@@ -144,6 +175,12 @@ class AgentConnection(unittest.TestCase):
                 "research_session_id": research_session["id"]}}}, transport_session)
         self.assertFalse(listed["result"].get("isError"), listed["result"].get("content"))
         self.assertIn(template["id"], listed["result"]["content"][0]["text"])
+        skills, _ = mcp({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"proposal_list_skills","arguments":{"project_id":project,"research_session_id":research_session["id"]}}},transport_session)
+        self.assertFalse(skills["result"].get("isError"), skills["result"].get("content"))
+        skill_rows=json.loads(skills["result"]["content"][0]["text"])
+        self.assertTrue(skill_rows)
+        skill, _ = mcp({"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"proposal_get_skill","arguments":{"project_id":project,"skill_id":skill_rows[0]["id"],"research_session_id":research_session["id"]}}},transport_session)
+        self.assertFalse(skill["result"].get("isError"), skill["result"].get("content"))
 
         created, _ = mcp({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
             "name": "proposal_create_worksheet", "arguments": {"project_id": project,
@@ -153,6 +190,20 @@ class AgentConnection(unittest.TestCase):
         if created.get("result", {}).get("isError"):
             self.fail(created["result"]["content"][0]["text"])
         worksheet = json.loads(created["result"]["content"][0]["text"])
+        updated, _ = mcp({"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"proposal_create_worksheet","arguments":{
+            "project_id":project,"branch_id":branch["id"],"stage_instance_id":current_stage["id"],"template_id":template["id"],
+            "research_session_id":research_session["id"],"worksheet_id":worksheet["id"],"expected_revision":1,
+            "request_id":"agent-worksheet-update","data":{"observation":"Synthetic isolated observation, updated"}}}},transport_session)
+        self.assertFalse(updated["result"].get("isError"), updated["result"].get("content"))
+        worksheet_update=json.loads(updated["result"]["content"][0]["text"])
+        self.assertEqual(2,worksheet_update["revision"])
+        web_copy=self.request("GET",f"/api/v2/branches/{branch['id']}/worksheets",headers={**auth_header,"X-Research-Session":research_session["id"]})
+        self.assertEqual(200,web_copy[0],web_copy[2])
+        same_worksheet=next(item for item in self.json_body(web_copy) if item["id"]==worksheet["id"])
+        self.assertEqual(worksheet_update["data"],same_worksheet["data"])
+        history=self.request("GET",f"/api/v2/branches/{branch['id']}/worksheets/{worksheet['id']}/history",headers={**auth_header,"X-Research-Session":research_session["id"]})
+        self.assertEqual(200,history[0],history[2])
+        self.assertEqual(2,len(self.json_body(history)))
         with closing(server.connect(self.db)) as conn:
             row = conn.execute("SELECT created_by_type,created_by_agent,created_research_session FROM v2_worksheets WHERE id=?", (worksheet["id"],)).fetchone()
             self.assertEqual(("agent", identity["id"], research_session["id"]), tuple(row))
@@ -167,6 +218,15 @@ class AgentConnection(unittest.TestCase):
             headers={**auth_header, "X-Research-Session": research_session["id"]},
             body={"source_branch": branch["id"], "stage_id": stage["stage"], "reason": "not authorized"})
         self.assertEqual(403, branch_request[0])
+        for kind, fields in (("STAGE_ADVANCE", {"reflection":"not authorized"}),
+                             ("STAGE_ROLLBACK", {"target_stage":stage["stage"],"reason":"not authorized"})):
+            denied_request=self.request("POST",f"/api/v2/projects/{project}/requests",
+                headers={**auth_header,"X-Research-Session":research_session["id"]},
+                body={"kind":kind,"branch_id":branch["id"],**fields})
+            self.assertEqual(403,denied_request[0])
+        denied_approval=self.request("POST","/api/v2/review-requests/not-a-request",
+            headers={**auth_header,"X-Research-Session":research_session["id"]},body={"decision":"APPROVED"})
+        self.assertEqual(403,denied_approval[0])
 
         # The hook credential can register an explicitly opted-in teaching thread,
         # but cannot upload until the student binds and approves that thread.
@@ -176,22 +236,68 @@ class AgentConnection(unittest.TestCase):
         sync_token = self.json_body(sync_setup)["sync_token"]
         thread_id = secrets.token_hex(16)
         sync_headers = {"Authorization": "Bearer " + sync_token}
-        registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id": thread_id})
-        self.assertEqual("PENDING", self.json_body(registration)["status"])
+        sync_write=self.request("POST",f"/api/v2/branches/{branch['id']}/worksheets",headers=sync_headers,body={})
+        self.assertEqual(401,sync_write[0],"conversation-sync credentials must not authorize research data access")
+        retired_plugin=self.request("GET","/api/plugin-downloads")
+        self.assertEqual(410,retired_plugin[0])
+        legacy_device=self.request("GET",f"/api/v2/projects/{project}/context",headers={"Authorization":"Bearer obsolete-device-token"})
+        self.assertEqual(401,legacy_device[0])
         messages = [{"id": "visible-user-1", "role": "user", "text": "我观察到叶片有变化。", "time": "2026-12-07T10:00:00Z", "ordinal": 0},
-                    {"id": "visible-assistant-1", "role": "assistant", "text": "我们先区分观察和解释。", "time": "2026-12-07T10:00:04Z", "ordinal": 1}]
+                    {"id": "visible-assistant-1", "role": "assistant", "text": "我们先区分观察和解释。", "time": "2026-12-07T10:00:04Z", "ordinal": 1},
+                    {"id": "visible-user-2", "role": "user", "text": "这是阶段结束前补充的观察。", "time": "2026-12-07T10:01:00Z", "ordinal": 2},
+                    {"id": "visible-assistant-2", "role": "assistant", "text": "保留在原阶段历史中。", "time": "2026-12-07T10:01:04Z", "ordinal": 3}]
+        registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={
+            "thread_id":thread_id,"boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
+        self.assertEqual("PENDING", self.json_body(registration)["status"])
         denied_upload = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
                                      body={"thread_id": thread_id, "messages": messages})
         self.assertEqual(403, denied_upload[0])
+        # Another authorized Agent must not register the same Codex Thread.
+        other_agent="AG"+secrets.token_hex(16);other_sync_token=secrets.token_urlsafe(40)
+        with closing(server.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO agent_identities(id,user_id,client_id,name,created) VALUES(?,?,?,?,?)",(other_agent,"U2",client_id,"Second fixture agent",time.time()))
+            conn.execute("INSERT INTO agent_sync_credentials(id,agent_id,user_id,token_hash,created) VALUES(?,?,?,?,?)",("SC"+secrets.token_hex(18),other_agent,"U2",hashlib.sha256(other_sync_token.encode()).hexdigest(),time.time()))
+        cross_agent=self.request("POST","/api/agent/conversation-sync/register",headers={"Authorization":"Bearer "+other_sync_token},body={
+            "thread_id":thread_id,"boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
+        self.assertEqual(409,cross_agent[0])
         approval = self.request("POST", f"/api/agents/{agent_id}/sync-requests/{self.json_body(registration)['request_id']}/approve",
             headers={"Cookie": cookie}, body={"project_id": project, "branch_id": branch["id"], "stage_instance_id": current_stage["id"]})
         self.assertEqual(200, approval[0], approval[2])
         uploaded = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
-                                body={"thread_id": thread_id, "messages": messages})
+                                body={"thread_id": thread_id, "messages": messages[:2]})
         self.assertEqual({"status": "synced", "inserted": 2, "synced_messages": 2, "thread_id": thread_id}, self.json_body(uploaded))
-        duplicate = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
-                                 body={"thread_id": thread_id, "messages": messages})
-        self.assertEqual(0, self.json_body(duplicate)["inserted"])
+
+        # Advance and roll back through the actual student/teacher routes, archiving
+        # the original branch before delivering the final two in-range messages.
+        student_advance=self.request("POST",f"/api/v2/projects/{project}/requests",headers={"Cookie":cookie},body={
+            "kind":"STAGE_ADVANCE","branch_id":branch["id"],"reflection":"合成验收：确认原阶段记录已完成。"})
+        self.assertEqual(200,student_advance[0],student_advance[2])
+        teacher_login=self.request("POST","/api/login",body={"username":"teacher","password":"yanjiu123"})
+        teacher_cookie=teacher_login[1]["set-cookie"].split(";",1)[0]
+        stage_approval=self.request("POST",f"/api/v2/review-requests/{self.json_body(student_advance)['id']}",headers={"Cookie":teacher_cookie},body={"decision":"APPROVED"})
+        self.assertEqual(200,stage_approval[0],stage_approval[2])
+        rolled_back=self.request("POST",f"/api/v2/projects/{project}/requests",headers={"Cookie":cookie},body={
+            "kind":"STAGE_ROLLBACK","branch_id":branch["id"],"target_stage":current_stage["stage"],"reason":"合成验收：归档旧分支"})
+        self.assertEqual(200,rolled_back[0],rolled_back[2])
+        rollback_approval=self.request("POST",f"/api/v2/review-requests/{self.json_body(rolled_back)['id']}",headers={"Cookie":teacher_cookie},body={"decision":"APPROVED"})
+        self.assertEqual(200,rollback_approval[0],rollback_approval[2])
+        with closing(server.connect(self.db)) as conn:
+            old_branch=conn.execute("SELECT status FROM v2_branches WHERE id=?",(branch["id"],)).fetchone()[0]
+        self.assertEqual("ARCHIVED",old_branch)
+        old_write=self.request("POST",f"/api/v2/branches/{branch['id']}/worksheets",headers={**auth_header,"X-Research-Session":research_session["id"]},body={})
+        self.assertIn(old_write[0],(403,409))
+        delayed_upload=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":messages[2:]})
+        self.assertEqual(200,delayed_upload[0],delayed_upload[2])
+        over_boundary=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":[{"id":"later-stage-user","role":"user","text":"新阶段消息","time":"2026-12-07T10:02:00Z","ordinal":4}]})
+        self.assertEqual(409,over_boundary[0])
+        duplicate=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,body={"thread_id":thread_id,"messages":messages})
+        self.assertEqual(0,self.json_body(duplicate)["inserted"])
+
+        new_context, _ = mcp({"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"proposal_discover_research_context","arguments":{"project_id":project}}},transport_session)
+        active_after_rollback=next(item for item in json.loads(new_context["result"]["content"][0]["text"])["branches"] if item["status"]=="ACTIVE")
+        self.assertNotEqual(branch["id"],active_after_rollback["id"])
         archive = self.request("GET", f"/api/projects/{project}/discussions?branch_id={branch['id']}",
             headers={**auth_header, "X-Research-Session": research_session["id"]})
         self.assertEqual(200, archive[0], archive[2])
@@ -207,14 +313,34 @@ class AgentConnection(unittest.TestCase):
         archived_after_revoke = self.request("GET", f"/api/projects/{project}/discussions?branch_id={branch['id']}",
             headers={**auth_header, "X-Research-Session": research_session["id"]})
         self.assertIn("visible-user-1", json.dumps(self.json_body(archived_after_revoke), ensure_ascii=False))
-        re_registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id": thread_id})
+        re_registration = self.request("POST", "/api/agent/conversation-sync/register", headers=sync_headers, body={"thread_id": thread_id,
+            "boundary_message_id":messages[-1]["id"],"boundary_ordinal":messages[-1]["ordinal"]})
         self.assertEqual("PENDING", self.json_body(re_registration)["status"])
+        changed_scope=self.request("POST",f"/api/agents/{agent_id}/sync-requests/{self.json_body(re_registration)['request_id']}/approve",headers={"Cookie":cookie},body={
+            "project_id":project,"branch_id":active_after_rollback["id"],"stage_instance_id":active_after_rollback["stages"][0]["id"]})
+        self.assertEqual(409,changed_scope[0])
         re_approval = self.request("POST", f"/api/agents/{agent_id}/sync-requests/{self.json_body(re_registration)['request_id']}/approve",
             headers={"Cookie": cookie}, body={"project_id": project, "branch_id": branch["id"], "stage_instance_id": current_stage["id"]})
         self.assertEqual(grant_id, self.json_body(re_approval)["id"])
         duplicate_after_regrant = self.request("POST", "/api/agent/conversation-sync/upload", headers=sync_headers,
                                                body={"thread_id": thread_id, "messages": messages})
         self.assertEqual(0, self.json_body(duplicate_after_regrant)["inserted"])
+        with closing(server.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE users SET role='teacher' WHERE id='U2'")
+        role_changed=self.request("POST","/mcp",headers={"Authorization":"Bearer "+access,
+            "Accept":"application/json, text/event-stream","Content-Type":"application/json"},body={"jsonrpc":"2.0","id":99,"method":"tools/list"})
+        self.assertEqual(401,role_changed[0])
+        sync_role_changed=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":messages})
+        self.assertEqual(401,sync_role_changed[0])
+        with closing(server.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE users SET role='student' WHERE id='U2'")
+            conn.execute("UPDATE v2_user_status SET enabled=0 WHERE user='U2'")
+        disabled_account=self.request("POST","/api/agent/conversation-sync/upload",headers=sync_headers,
+            body={"thread_id":thread_id,"messages":messages})
+        self.assertEqual(401,disabled_account[0])
+        with closing(server.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE v2_user_status SET enabled=1 WHERE user='U2'")
 
         # The MCP SDK rejects a token whose OAuth resource does not match /mcp.
         with closing(server.connect(self.db)) as conn, conn:
@@ -243,6 +369,31 @@ class AgentConnection(unittest.TestCase):
         agent_revoke = self.request("POST", f"/api/agents/{agent_id}/revoke", headers={"Cookie": cookie}, body={})
         self.assertEqual(200, agent_revoke[0])
         self.assertTrue(self.json_body(agent_revoke)["revoked"])
+
+
+class AgentConnectionMigration(unittest.TestCase):
+    def test_sync_boundary_upgrade_is_repeatable_and_preserves_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=str(Path(directory)/"legacy.sqlite3")
+            server.init_db(path)
+            with closing(server.connect(path)) as conn, conn:
+                conn.execute("INSERT INTO agent_clients(id,metadata,created) VALUES('legacy-client','{}',1)")
+                conn.execute("INSERT INTO agent_identities(id,user_id,client_id,name,created) VALUES('legacy-agent','U2','legacy-client','Legacy',1)")
+                conn.execute("INSERT INTO agent_sync_grants(id,agent_id,user_id,project_id,branch_id,stage_instance_id,thread_id,granted,revoked,research_session_id) VALUES('legacy-grant','legacy-agent','U2',(SELECT id FROM projects WHERE student='U2' LIMIT 1),(SELECT id FROM v2_branches WHERE project=(SELECT id FROM projects WHERE student='U2' LIMIT 1) LIMIT 1),'legacy-stage','legacy-thread',1,NULL,NULL)")
+                conn.execute("INSERT INTO agent_sync_messages(grant_id,message_id,role,text,source_time,ordinal,source) VALUES('legacy-grant','legacy-visible-8','user','旧对话保留','2026-01-01T00:00:00Z',8,'codex')")
+                for table,column in (("agent_sync_grants","boundary_message_id"),("agent_sync_grants","boundary_ordinal"),
+                                     ("agent_sync_requests","boundary_message_id"),("agent_sync_requests","boundary_ordinal"),
+                                     ("agent_authorizations","consent_csrf_hash")):
+                    conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            server.init_db(path)
+            with closing(server.connect(path)) as conn:
+                grant=conn.execute("SELECT boundary_message_id,boundary_ordinal FROM agent_sync_grants WHERE id='legacy-grant'").fetchone()
+                self.assertEqual(("legacy-visible-8",8),tuple(grant))
+                self.assertEqual(1,conn.execute("SELECT COUNT(*) FROM agent_sync_messages WHERE grant_id='legacy-grant'").fetchone()[0])
+            server.init_db(path)
+            with closing(server.connect(path)) as conn:
+                self.assertEqual(1,conn.execute("SELECT COUNT(*) FROM agent_sync_grants WHERE id='legacy-grant'").fetchone()[0])
+                self.assertEqual(1,conn.execute("SELECT COUNT(*) FROM agent_sync_messages WHERE grant_id='legacy-grant'").fetchone()[0])
 
 
 class CodexHookVisibility(unittest.TestCase):
@@ -280,6 +431,9 @@ class CodexHookVisibility(unittest.TestCase):
                     self.assertEqual(0, codex_sync_hook.main())
                     registrations = [call for call in calls if call[2].endswith("/register")]
                     self.assertEqual(opt_in, bool(registrations))
+                    if opt_in:
+                        self.assertEqual("assistant-1",registrations[0][3]["boundary_message_id"])
+                        self.assertEqual(1,registrations[0][3]["boundary_ordinal"])
                     visible = codex_sync_hook.visible_messages(transcript, thread)
                     self.assertEqual(["user-1", "assistant-1"], [message["id"] for message in visible])
                     self.assertNotIn("hidden", json.dumps(visible))
