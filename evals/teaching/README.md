@@ -44,6 +44,10 @@ python3 -m evals.teaching.run run \
 
 The private-case schema matches the public case schema. Keep `judge_only` out of learner-visible fields. Do not put private file paths, identities, raw student quotes, private hashes, or real transcripts in the public repository. Teacher approval and human Judge calibration are not implied by these flags. Without them, report results as exploratory and uncalibrated.
 
+## Diagnosis and candidate ablation
+
+`rubric-v1.2.json`, the two files under `candidates/`, and `transfer_cases-v1.2.jsonl` are separately versioned development artifacts; neither candidate replaces the production Seed Skill. The synthetic transfer cases contain no student data. For historical diagnosis, retain the original v1.1 case pack and raw sessions, reuse those outputs for rubric rescoring, and keep all case-level results outside Git. Treat prior holdout outputs as exposed once used for Skill iteration.
+
 ## Engineering check
 
 `python3 -m evals.teaching.run self-check` exercises schema validation, scope separation, scoring, Judge JSON validation, failure/missing-pair handling, and report arithmetic without making model calls. It is not a Teaching Skill Eval.
