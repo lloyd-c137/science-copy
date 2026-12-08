@@ -23,7 +23,7 @@ from mcp.server.lowlevel import Server
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route, request_response
 
 RESEARCH_SCOPES = {"research:read", "research:write"}
@@ -218,7 +218,13 @@ def make_consent_handler(provider: Provider):
             params = {"error":"access_denied"} if decision == "deny" else {"code":code}
             if row["state"] is not None:
                 params["state"] = row["state"]
-            response = RedirectResponse(str(row["redirect_uri"]) + ("&" if "?" in row["redirect_uri"] else "?") + urlencode(params), status_code=303)
+            callback = str(row["redirect_uri"]) + ("&" if "?" in row["redirect_uri"] else "?") + urlencode(params)
+            result = "授权已完成" if decision == "approve" else "你已拒绝授权"
+            detail = "授权结果已准备好，请立即返回 Codex 完成连接。" if decision == "approve" else "拒绝结果已发送给 Codex。"
+            content = f'''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{result} · 开题手记</title><main style="font:16px system-ui;max-width:620px;margin:8vh auto;padding:28px;border:1px solid #ddd;border-radius:16px"><h1 role="status">{result}</h1><p>客户端：<b>{agent_name}</b></p><p>{detail}</p><p><a href="{html.escape(callback, quote=True)}" rel="noreferrer" style="display:inline-block;padding:10px 16px;border-radius:8px;background:#155eef;color:white;text-decoration:none">返回 Codex</a></p></main>'''
+            response = HTMLResponse(content, headers={"Cache-Control":"no-store", "Pragma":"no-cache",
+                "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+                "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer"})
             response.delete_cookie(csrf_cookie_name(rid), path="/oauth/consent")
             return response
 
@@ -312,7 +318,7 @@ def create_mcp_app(db_path, origin):
     client_options = ClientRegistrationOptions(enabled=True, valid_scopes=sorted(RESEARCH_SCOPES), default_scopes=sorted(RESEARCH_SCOPES))
     revocation_options = RevocationOptions(enabled=True)
     auth_settings = AuthSettings(issuer_url=origin_url, resource_server_url=origin_url+"/mcp", validate_token_resource=True,
-        required_scopes=["research:read"], client_registration_options=client_options, revocation_options=revocation_options)
+        required_scopes=["research:read", "research:write"], client_registration_options=client_options, revocation_options=revocation_options)
     app = server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1", auth=auth_settings,
         token_verifier=ProviderTokenVerifier(provider), auth_server_provider=provider,
         custom_starlette_routes=[Route("/oauth/consent", make_consent_handler(provider), methods=["GET", "POST"])])

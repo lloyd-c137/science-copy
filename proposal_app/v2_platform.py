@@ -1,5 +1,10 @@
 """Versioned teaching configuration and branch/review services for v2."""
+import base64
+import io
 import json
+import posixpath
+import re
+import zipfile
 from pathlib import Path
 import hashlib
 import secrets
@@ -301,6 +306,100 @@ def _run_analysis(corpus, rubric, refs, model, effort, timeout):
         if not observation['text'] or not observation['evidence_refs'] or any(ref not in allowed for ref in observation['evidence_refs']):
             raise ValueError('模型报告包含无效或缺少证据引用，已拒绝保存。')
     return report
+
+def _parse_skill_frontmatter(text):
+    lines=text.splitlines()
+    meta={}
+    if len(lines)>=3 and lines[0].strip()=='---':
+        end=next((i for i in range(1,len(lines)) if lines[i].strip()=='---'),None)
+        if end is not None:
+            for line in lines[1:end]:
+                m=re.match(r'^([A-Za-z0-9_-]+)\s*:\s*(.*)$',line)
+                if m:
+                    val=m.group(2).strip()
+                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                        val=val[1:-1]
+                    meta[m.group(1).lower()]=val
+            body='\n'.join(lines[end+1:]).lstrip('\n')
+            return meta, body
+    return meta, text
+
+def _parse_skill_zip(conn, user, body):
+    raw_b64=body.get('data_base64','')
+    filename=str(body.get('filename') or 'skill.zip').strip()
+    if not isinstance(raw_b64,str) or not raw_b64.strip():
+        raise ValueError('请先选择要导入的 Skill ZIP 压缩包。')
+    if ',' in raw_b64 and raw_b64.startswith('data:'):
+        raw_b64=raw_b64.split(',',1)[1]
+    if len(raw_b64)>3_000_000:
+        raise ValueError('压缩包过大，请控制在 2MB 以内。')
+    try:
+        raw=base64.b64decode(raw_b64,validate=True)
+    except Exception as exc:
+        raise ValueError('压缩包数据编码无效。') from exc
+    try:
+        zf=zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise ValueError('上传文件不是有效的 ZIP 压缩包。') from exc
+    with zf:
+        infos=zf.infolist()
+        if len(infos)>120 or sum(i.file_size for i in infos)>2_500_000:
+            raise ValueError('压缩包内文件过多或解压后体积超过 2.5MB。')
+        entries={}
+        for info in infos:
+            if info.is_dir(): continue
+            norm=posixpath.normpath(info.filename.replace('\\','/'))
+            if norm.startswith('/') or norm=='..' or norm.startswith('../'):
+                raise ValueError('压缩包包含不安全的路径。')
+            parts=norm.split('/')
+            if parts[0]=='__MACOSX' or any(p.startswith('.') for p in parts):
+                continue
+            entries[norm]=zf.read(info)
+    skill_paths=[p for p in entries if posixpath.basename(p).lower()=='skill.md']
+    if not skill_paths:
+        raise ValueError('压缩包内未找到 SKILL.md。')
+    if len(skill_paths)>1:
+        raise ValueError('压缩包内只能包含一个 SKILL.md。')
+    skill_path=skill_paths[0]
+    root=posixpath.dirname(skill_path)
+    try:
+        raw_skill=entries[skill_path].decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ValueError('SKILL.md 必须是 UTF-8 编码文本。') from exc
+    if not raw_skill.strip() or len(raw_skill)>200_000:
+        raise ValueError('SKILL.md 内容为空或超出 200,000 字符限制。')
+    meta, body_text=_parse_skill_frontmatter(raw_skill)
+    stem=re.sub(r'\.zip$','',posixpath.basename(filename),flags=re.I)
+    folder_name=posixpath.basename(root) if root else ''
+    name=(meta.get('name') or folder_name or stem).strip()[:120]
+    if not name:
+        raise ValueError('无法识别 Skill 名称，请在 SKILL.md frontmatter 中填写 name。')
+    desc=meta.get('description','').strip()
+    if not desc:
+        for line in body_text.splitlines():
+            s=line.strip()
+            if s and not s.startswith('#'):
+                desc=s[:200]
+                break
+    desc=desc or name
+    ref_prefix=(root+'/' if root else '')+'references/'
+    refs=[]
+    for p in sorted(entries):
+        if p.startswith(ref_prefix) and p.lower().endswith(('.md','.txt')):
+            try:
+                ref_text=entries[p].decode('utf-8')
+            except UnicodeDecodeError as exc:
+                raise ValueError(f'参考资料 {p} 必须是 UTF-8 编码文本。') from exc
+            refs.append({'name':p[len(ref_prefix):],'content':ref_text})
+    existing=conn.execute('SELECT id,version FROM v2_skills WHERE owner=? AND name=? ORDER BY version DESC LIMIT 1',(user['id'],name)).fetchone()
+    return {
+        'name':name,
+        'description':desc,
+        'content':raw_skill,
+        'references':refs,
+        'files':sorted(entries.keys()),
+        'existing':dict(id=existing['id'],version=existing['version']) if existing else None,
+    }
 
 def handle(conn, user, method, path, body, *, agent=False, agent_id=None, research_session_id=None):
     """Shared Web/MCP HTTP service for dynamic stages, workflow, sheets and teaching content."""
@@ -628,6 +727,8 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
             if user['role']!='teacher': raise PermissionError('读取教学 Skill 须从授权项目上下文进入。')
             return [dict(id=r['id'],name=r['name'],description=r['description'],version=r['version'],enabled=r['enabled'],activity=r['activity']) for r in conn.execute('SELECT * FROM v2_skills WHERE enabled=1 AND (owner=? OR activity IS NULL) ORDER BY name',(user['id'],))]
         if user['role']!='teacher': raise PermissionError('只有教师可管理教学 Skill。')
+        if len(op)==2 and op[1]=='parse-zip':
+            return _parse_skill_zip(conn, user, body)
         name=body.get('name','').strip(); content=body.get('content','')
         if not name or not isinstance(content,str) or not content.strip() or len(content)>200000: raise ValueError('Skill 名称或内容无效。')
         refs=body.get('references',[])

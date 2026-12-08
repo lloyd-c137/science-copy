@@ -158,6 +158,8 @@ def init_db(path, demo=True):
           CREATE TABLE IF NOT EXISTS agent_sync_requests(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL REFERENCES agent_identities(id),user_id TEXT NOT NULL REFERENCES users(id),thread_id TEXT NOT NULL,created REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',project_id TEXT,branch_id TEXT,stage_instance_id TEXT,boundary_message_id TEXT,boundary_ordinal INTEGER,UNIQUE(agent_id,thread_id));
           CREATE TABLE IF NOT EXISTS agent_sync_messages(grant_id TEXT NOT NULL REFERENCES agent_sync_grants(id),message_id TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('user','assistant')),text TEXT NOT NULL,source_time TEXT NOT NULL,ordinal INTEGER NOT NULL,source TEXT NOT NULL DEFAULT 'codex',project_id TEXT,branch_id TEXT,stage_instance_id TEXT,research_session_id TEXT,PRIMARY KEY(grant_id,message_id));
         """)
+        user_columns={r['name'] for r in c.execute('PRAGMA table_info(users)')}
+        if 'avatar' not in user_columns: c.execute('ALTER TABLE users ADD COLUMN avatar TEXT')
         grant_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_grants)')}
         if 'last_sync' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN last_sync REAL')
         if 'synced_count' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN synced_count INTEGER NOT NULL DEFAULT 0')
@@ -213,7 +215,9 @@ def close_sync_grants(conn, *, branch_id, stage_instance_id=None):
         closed_at=? WHERE {where}''', [now, *params])
 
 def public_user(row):
-    return {k:row[k] for k in ("id","name","role","username")}
+    d={k:row[k] for k in ("id","name","role","username")}
+    d["avatar"]=row["avatar"] if "avatar" in row.keys() else None
+    return d
 
 def activity_budget(c, aid, supplied=None):
     row=c.execute('SELECT budget FROM activity_config WHERE activity=?',(aid,)).fetchone()
@@ -705,6 +709,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.login(c,b)
         if not user:
             raise Problem(401,"请先登录。")
+        if path=="/api/profile" and is_post:
+            if self.agent_access:
+                raise Problem(403,"请由本人在网页中修改个人设置。")
+            name=clean(b.get("name"))
+            if not name or len(name)>60:
+                raise Problem(422,"请填写 1 至 60 字的显示名称。")
+            avatar=clean(b.get("avatar"))[:40] if b.get("avatar") is not None else ""
+            c.execute("UPDATE users SET name=?,avatar=? WHERE id=?",(name,avatar or None,user["id"]))
+            row=c.execute("SELECT * FROM users WHERE id=?",(user["id"],)).fetchone()
+            return dict(user=public_user(row))
         if path=='/api/agents' and not is_post:
             if self.agent_access: raise Problem(403,'请由学生本人登录后管理 Agent 授权。')
             if user['role']!='student': raise Problem(403,'Agent Connections 仅限学生账号。')
@@ -1201,7 +1215,9 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             self.mime="application/json; charset=utf-8"
             self.extra_headers={}
-            if not is_post and path in ('/first-use.html','/connect.html','/plugin-connect.html'):
+            if not is_post and path == '/first-use.html':
+                self.send_response(302); self.send_header('Location','/agent-connections.html'); self.send_header('Cache-Control','no-store'); self.end_headers(); return
+            if not is_post and path in ('/connect.html','/plugin-connect.html'):
                 self.send_response(302); self.send_header('Location','/agent.md'); self.send_header('Cache-Control','no-store'); self.end_headers(); return
             if getattr(self.server,'agent_upstream',None) and (path=='/mcp' or path.startswith('/.well-known/') or path in ('/authorize','/token','/register','/revoke') or path.startswith('/oauth/')):
                 self.proxy_agent()

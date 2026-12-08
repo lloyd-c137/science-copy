@@ -1,6 +1,7 @@
 """One isolated end-to-end test for Remote MCP authorization and data scope."""
 import base64
 import hashlib
+import html
 import http.client
 import json
 import secrets
@@ -13,7 +14,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from unittest.mock import patch
 
 from . import codex_sync_hook, server, v2_platform
@@ -117,8 +118,11 @@ class AgentConnection(unittest.TestCase):
         approved = self.request("POST", consent_path,
             headers={"Cookie": cookie+"; "+csrf_cookie}, form=True,
             body={"decision": "approve", "csrf":csrf,"scope_research:read": "on", "scope_research:write": "on"})
-        self.assertEqual(303, approved[0], approved[2])
-        code = dict(item.split("=", 1) for item in urlsplit(approved[1]["location"]).query.split("&"))["code"]
+        self.assertEqual(200, approved[0], approved[2])
+        self.assertIn("授权已完成".encode(), approved[2])
+        self.assertIn("返回 Codex".encode(), approved[2])
+        callback = html.unescape(re.search(rb'href="([^"]+)"', approved[2]).group(1).decode())
+        code = parse_qs(urlsplit(callback).query)["code"][0]
         bad_pkce = self.request("POST", "/token", form=True, body={"grant_type": "authorization_code", "client_id": client_id,
             "code": code, "redirect_uri": redirect_uri, "code_verifier": "wrong-code-verifier", "resource": self.origin + "/mcp"})
         self.assertEqual(400, bad_pkce[0])
@@ -140,8 +144,10 @@ class AgentConnection(unittest.TestCase):
         deny_csrf=re.search(rb'name="csrf" value="([^"]+)"',deny_page[2]).group(1).decode()
         deny_cookie=deny_page[1]["set-cookie"].split(";",1)[0]
         denied=self.request("POST",deny_path,headers={"Cookie":cookie+"; "+deny_cookie},form=True,body={"decision":"deny","csrf":deny_csrf})
-        self.assertEqual(303,denied[0])
-        self.assertIn("access_denied",denied[1]["location"])
+        self.assertEqual(200,denied[0])
+        self.assertIn("你已拒绝授权".encode(),denied[2])
+        denied_callback = html.unescape(re.search(rb'href="([^"]+)"', denied[2]).group(1).decode())
+        self.assertEqual("access_denied",parse_qs(urlsplit(denied_callback).query)["error"][0])
         self.assertEqual(410,self.request("GET",deny_path)[0])
 
         def mcp(payload, session=None):

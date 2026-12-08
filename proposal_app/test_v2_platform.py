@@ -158,5 +158,26 @@ class V2Platform(unittest.TestCase):
         current=self.conn.execute('SELECT content,version FROM v2_skills WHERE id=?',(skill['id'],)).fetchone()
         self.assertEqual(('当前教学规则 v2',2),(current['content'],current['version']))
 
+    def test_parse_skill_zip_extracts_skill_and_references(self):
+        import base64, io, zipfile
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w') as zf:
+            zf.writestr('__MACOSX/._SKILL.md',b'ignored')
+            zf.writestr('custom-coach/SKILL.md','---\nname: custom-coach\ndescription: 自定义辅导技能\n---\n# 指南\n内容正文')
+            zf.writestr('custom-coach/references/rubric.md','# 量规参考\n细节')
+        parsed=self.call(self.teacher,'POST','/api/v2/skills/parse-zip',{
+            'filename':'custom-coach.zip',
+            'data_base64':base64.b64encode(buf.getvalue()).decode('ascii'),
+        })
+        self.assertEqual('custom-coach',parsed['name'])
+        self.assertEqual('自定义辅导技能',parsed['description'])
+        self.assertEqual([{'name':'rubric.md','content':'# 量规参考\n细节'}],parsed['references'])
+        self.assertIsNone(parsed['existing'])
+        bad=io.BytesIO()
+        with zipfile.ZipFile(bad,'w') as zf: zf.writestr('readme.txt','no skill')
+        with self.assertRaises(ValueError):
+            self.call(self.teacher,'POST','/api/v2/skills/parse-zip',{
+                'filename':'bad.zip','data_base64':base64.b64encode(bad.getvalue()).decode('ascii')})
+
 
 if __name__=='__main__': unittest.main()

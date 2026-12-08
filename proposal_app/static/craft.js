@@ -10,22 +10,149 @@ function craftBranch(key,label,content,css=''){
   return '<details class="nav-branch '+css+'" data-tree="'+esc(id)+'"'+(craftTreeState.get(id)===false?'':' open')+'><summary>'+label+'</summary><div class="nav-children">'+content+'</div></details>';
 }
 document.addEventListener('toggle',event=>{if(event.target.matches?.('[data-tree]'))craftTreeState.set(event.target.dataset.tree,event.target.open);},true);
+function craftAvatar(user) {
+  const tones={violet:['#f0ecfc','#55418e'],sky:['#eaf4fe','#2c5678'],mint:['#eef9f2','#245c43'],amber:['#fef7df','#755618'],rose:['#fdf1f6','#7a3656'],ink:['#ecebf1','#25262d']};
+  const av=user?.avatar||'';
+  if(!av) return icon('user',20);
+  const text=av.startsWith('emoji:')?av.slice(6):(String(user?.name||'').trim()[0]||'研').toUpperCase();
+  const key=av.startsWith('tone:')?av.slice(5):'violet';
+  const [bg,fg]=tones[key]||tones.violet;
+  return '<span class="sidebar-avatar" style="background:'+bg+';color:'+fg+'" aria-hidden="true">'+esc(text)+'</span>';
+}
+const TEACHER_CONFIG_TABS = [
+  ['stage', '阶段设计', 'layers'],
+  ['worksheet', 'Worksheet 模板', 'paper'],
+  ['skill', '教学 Skills', 'pen'],
+  ['rubric', '评价量规', 'book'],
+];
+const TEACHER_REVIEW_TABS = [
+  ['review', '审批队列', 'bubble'],
+  ['feedback', '教师反馈', 'bubble'],
+  ['analysis', '学习分析', 'layers'],
+  ['history', '对话历史', 'book'],
+];
+function cfSidebarCollapsed() {
+  try { return localStorage.getItem('cf-sidebar-collapsed') === '1'; } catch { return false; }
+}
+function cfSectionOpen(key, defaultOpen = false) {
+  try {
+    const v = localStorage.getItem('cf-nav-open:' + key);
+    return v === null ? defaultOpen : v === '1';
+  } catch { return defaultOpen; }
+}
+function recentVisitKey() {
+  return 'cf-recent:' + (state.user?.id || 'anon');
+}
+function recentVisits() {
+  try { return JSON.parse(localStorage.getItem(recentVisitKey()) || '[]'); } catch { return []; }
+}
+function recordRecentVisit(entry) {
+  if (!state.user || !entry?.id) return;
+  try {
+    const next = [entry, ...recentVisits().filter(x => !(x.type === entry.type && x.id === entry.id))].slice(0, 5);
+    localStorage.setItem(recentVisitKey(), JSON.stringify(next));
+  } catch {}
+}
+function cfHomeIcon() {
+  return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>';
+}
+function cfClockIcon() {
+  return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+}
+function cfNavBtn(action, label, sym, selected, extra = '') {
+  const ic = sym === 'home' ? cfHomeIcon() : icon(sym, 16);
+  return btn(action, ic + '<span class="cf-nav-text">' + label + '</span>',
+    'cf-nav-item' + (selected ? ' selected' : ''),
+    extra + ' title="' + esc(label) + '"' + (selected ? ' aria-current="page"' : ''));
+}
+function cfAccordion(key, title, icHtml, itemsMarkup, { defaultOpen = false, badge = '' } = {}) {
+  const open = cfSectionOpen(key, defaultOpen);
+  return '<div class="cf-accordion' + (open ? ' is-open' : '') + '" data-cf-section="' + esc(key) + '">' +
+    '<button type="button" class="cf-acc-trigger" data-action="toggle-cf-section" data-section="' + esc(key) + '" aria-expanded="' + String(open) + '" title="' + esc(title) + '">' +
+      icHtml +
+      '<span class="cf-nav-text">' + esc(title) + '</span>' +
+      (badge ? '<span class="cf-new-pill cf-nav-text">' + esc(badge) + '</span>' : '') +
+      '<svg class="cf-acc-chevron cf-nav-text" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>' +
+    '</button>' +
+    '<div class="cf-acc-body"><div class="cf-acc-line">' + itemsMarkup + '</div></div></div>';
+}
+function cfRecentMarkup() {
+  const rows = recentVisits();
+  const body = rows.length
+    ? rows.map(r => {
+        const action = r.type === 'manage' ? 'manage-tab' : 'project';
+        const attr = r.type === 'manage' ? 'data-key="' + esc(r.id) + '"' : 'data-id="' + esc(r.id) + '"';
+        const sel = r.type === 'manage' ? state.manageTab === r.id : state.project?.id === r.id;
+        return '<button type="button" class="cf-recent-item' + (sel ? ' selected' : '') + '" data-action="' + action + '" ' + attr + '>' +
+          '<strong>' + esc(r.title) + '</strong><span>' + esc(r.sub) + '</span></button>';
+      }).join('')
+    : '<p class="cf-recent-empty">暂无最近访问记录</p>';
+  return cfAccordion('recent', '最近访问', cfClockIcon(), body, { defaultOpen: rows.length > 0 });
+}
+function cfProjectTabs(p) {
+  const title = isResearch() ? researchProjectTitle(p) : (p.title && p.title !== '尚未确定题目' ? p.title : p.activity?.title || '我的研究项目');
+  const tabs = [
+    ['work', '当前任务', 'pen'],
+    ...(isResearch() ? [['research', '研究工作区', 'layers']] : []),
+    ['card', '开题计划与答辩', 'book'],
+    ['learning', '学习记录', 'layers'],
+    ['files', '材料', 'clip'],
+    ['feedback', '批注', 'bubble'],
+  ];
+  const items = tabs.map(([k, label, sym]) => {
+    const u = unreadCount(k);
+    const badge = u ? '<span class="unread-count" aria-label="' + u + ' 条未读">' + u + '</span>' : '';
+    return btn('tab', icon(sym, 15) + '<span class="cf-nav-text">' + label + '</span>' + badge,
+      'cf-nav-subitem' + (state.tab === k ? ' selected' : ''),
+      'data-key="' + k + '" title="' + esc(label) + '"' + (state.tab === k ? ' aria-current="page"' : ''));
+  }).join('');
+  return cfAccordion('project', title, icon('book', 16), items, { defaultOpen: true });
+}
 function craftMast() {
+  const collapsed = !!state.user && cfSidebarCollapsed() && window.innerWidth > 900;
   document.body.classList.toggle('signed-in', !!state.user);
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
   document.body.classList.remove('nav-open');
   if (!state.user) return '<header class="mast login-mast">'+craftBrand()+'</header>';
   const p = state.project;
-  const homeLabel = teacher() ? '老师工作台' : '我的项目';
+  const homeSelected = !p && !state.manageTab;
+  const navBody = teacher()
+    ? '<div class="cf-nav-list">' + cfNavBtn('home', '工作台概览', 'home', homeSelected) + '</div>' +
+      cfRecentMarkup() +
+      '<div class="cf-section-heading cf-nav-text">教学管理</div>' +
+      cfAccordion('teach-config', '教研配置', icon('layers', 16),
+        TEACHER_CONFIG_TABS.map(([k, label, sym]) =>
+          btn('manage-tab', icon(sym, 15) + '<span class="cf-nav-text">' + label + '</span>',
+            'cf-nav-subitem' + (state.manageTab === k ? ' selected' : ''),
+            'data-key="' + k + '" title="' + esc(label) + '"' + (state.manageTab === k ? ' aria-current="page"' : ''))
+        ).join(''),
+        { defaultOpen: TEACHER_CONFIG_TABS.some(([k]) => state.manageTab === k), badge: '新' }) +
+      cfAccordion('teach-review', '审阅与学情', icon('bubble', 16),
+        TEACHER_REVIEW_TABS.map(([k, label, sym]) =>
+          btn('manage-tab', icon(sym, 15) + '<span class="cf-nav-text">' + label + '</span>',
+            'cf-nav-subitem' + (state.manageTab === k ? ' selected' : ''),
+            'data-key="' + k + '" title="' + esc(label) + '"' + (state.manageTab === k ? ' aria-current="page"' : ''))
+        ).join(''),
+        { defaultOpen: TEACHER_REVIEW_TABS.some(([k]) => state.manageTab === k) }) +
+      (p ? '<div class="cf-section-heading cf-nav-text">当前项目</div>' + cfProjectTabs(p) : '')
+    : '<div class="cf-nav-list">' + cfNavBtn('projects', '我的项目', 'home', homeSelected) + '</div>' +
+      cfRecentMarkup() +
+      (p ? '<div class="cf-section-heading cf-nav-text">当前研究</div>' + cfProjectTabs(p) : '') +
+      '<div class="cf-section-heading cf-nav-text">研究工具</div>' +
+      cfAccordion('student-tools', '进阶与连接', icon('book', 16),
+        '<a class="cf-nav-subitem" href="/manage.html">' + icon('layers', 15) + '<span class="cf-nav-text">分支与申请</span></a>' +
+        '<a class="cf-nav-subitem" href="/agent-connections.html">' + icon('out', 15) + '<span class="cf-nav-text">Agent 连接</span></a>',
+        { defaultOpen: false });
+  const collapseBtn = '<button type="button" class="cf-collapse-btn" data-action="toggle-sidebar" title="' + (collapsed ? '展开侧边栏' : '收起侧边栏') + '" aria-label="' + (collapsed ? '展开侧边栏' : '收起侧边栏') + '">' +
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    (collapsed ? '<path d="m9 18 6-6-6-6"/>' : '<path d="m15 18-6-6 6-6"/>') + '</svg></button>';
   return '<header class="mobile-top">'+btn('toggle-nav','☰','icon-btn mobile-menu','aria-label="打开导航" aria-controls="craft-sidebar" aria-expanded="false"')+craftBrand()+'</header>'+
     '<button class="nav-scrim" data-action="close-nav" aria-label="关闭导航" tabindex="-1"></button>'+
-    '<aside class="craft-sidebar" id="craft-sidebar" aria-label="工作空间导航"'+(window.innerWidth<=900?' inert':'')+'>'+craftBrand()+'<a class="sidebar-home" href="/manage.html">动态教学管理</a>'+
-    '<nav class="space-navigation" aria-label="空间与项目">'+craftBranch('space',icon('user',19)+'<span>'+esc(state.user.name)+'的空间</span>',
-    craftBranch('projects',icon('layers',18)+'<span>'+homeLabel+'</span>',
-    btn(teacher()?'home':'projects',teacher()?'查看工作台':'查看全部项目','sidebar-home'+(!p?' selected':''),!p?'aria-current="page"':'')+
-    (p ? craftBranch('project:'+p.id,icon('book',18)+'<span>'+esc(isResearch()?researchProjectTitle(p):p.title && p.title!=='尚未确定题目' ? p.title : p.activity?.title || '我的研究项目')+'</span>','<nav class="tabs" aria-label="项目内容">'+
-      tabBtn('work','当前任务','pen')+(isResearch()?tabBtn('research','研究工作区','layers'):'')+tabBtn('card','开题计划与答辩','book')+tabBtn('learning','学习记录','layers')+tabBtn('files','材料','clip')+tabBtn('feedback','批注','bubble')+'</nav>','project-branch') : '')))+
-    '</nav><footer class="sidebar-account"><div>'+icon('user',20)+'<span>'+esc(state.user.name)+'</span></div><div class="account-actions">'+
-    '<a class="text-btn" href="/settings.html">设置</a><a class="text-btn" href="/first-use.html">'+icon('out',16)+'<span>插件</span></a>'+(p&&!teacher()?btn('reset-project',icon('trash',16)+'<span>清空</span>','text-btn reset-entry','title="清空当前项目"'):'')+btn('logout',icon('logout',16)+'<span>退出</span>','text-btn')+'</div></footer></aside>';
+    '<aside class="craft-sidebar" id="craft-sidebar" aria-label="工作空间导航"'+(window.innerWidth<=900?' inert':'')+'>'+
+    '<div class="cf-sidebar-head">' + craftBrand() + collapseBtn + '</div>' +
+    '<nav class="space-navigation" aria-label="主导航">' + navBody + '</nav>' +
+    '<footer class="sidebar-account"><div>'+craftAvatar(state.user)+'<span class="cf-nav-text">'+esc(state.user.name)+'</span></div><div class="account-actions">'+
+    '<a class="text-btn" href="/settings.html">设置</a><a class="text-btn" href="/agent-connections.html">'+icon('out',16)+'<span>Agent</span></a>'+(p&&!teacher()?btn('reset-project',icon('trash',16)+'<span>清空</span>','text-btn reset-entry','title="清空当前项目"'):'')+btn('logout',icon('logout',16)+'<span>退出</span>','text-btn')+'</div></footer></aside>';
 }
 function craftLogin() {
   return mast()+'<main id="main" class="login"><div class="login-docs" aria-hidden="true">'+
@@ -96,7 +223,7 @@ function craftToggleNav() {
   document.querySelector('.craft-sidebar')?.removeAttribute('inert');
   document.querySelector('.mobile-menu')?.setAttribute('aria-expanded','true');
   document.getElementById('main')?.setAttribute('inert','');
-  document.querySelector('.craft-sidebar summary')?.focus();
+  document.querySelector('.craft-sidebar button, .craft-sidebar a')?.focus();
 }
 document.addEventListener('keydown',event=>{
   if(!document.body.classList.contains('nav-open'))return;

@@ -3,12 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>系统设置 · 开题手记</title>
-  <link rel="icon" href="/mark.svg">
+  <title>个人设置 · 开题手记</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/craft.css">
-  <link rel="stylesheet" href="/install-connect.css">
   <link rel="stylesheet" href="/site-visual.css">
+  <style>
+    .profile-hero {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding-bottom: 20px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    .profile-avatar-preview {
+      width: 64px;
+      height: 64px;
+      border-radius: 18px;
+      display: grid;
+      place-items: center;
+      font-size: 26px;
+      font-weight: 700;
+      flex: none;
+      border: 1px solid var(--line);
+      background: var(--pale);
+      color: var(--accent);
+    }
+    .profile-meta { display: grid; gap: 4px; min-width: 0; }
+    .profile-meta strong { font-size: 18px; color: var(--ink); }
+    .profile-meta span { font-size: 13px; color: var(--muted); }
+    .avatar-picker {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .avatar-option {
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border-radius: 12px;
+      border: 2px solid transparent;
+      display: grid;
+      place-items: center;
+      font-size: 19px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform .12s ease, border-color .15s ease, box-shadow .15s ease;
+    }
+    .avatar-option:hover { transform: translateY(-1px); }
+    .avatar-option.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--pale);
+    }
+  </style>
   <script defer src="/settings.js"></script>
 </head>
 <body>
@@ -18,32 +67,30 @@
   </header>
   <main class="utility-main">
     <header>
-      <h1>系统设置</h1>
-      <p>学生讨论和老师辅助审阅使用同一套默认设置。</p>
+      <h1>个人设置</h1>
+      <p>修改你的显示名称与头像，这些信息会同步显示在工作台与协作记录中。</p>
     </header>
     <form id="settings" class="utility-card form-stack" aria-labelledby="settings-title">
-      <h2 id="settings-title">默认模型</h2>
-      <fieldset disabled id="fields" aria-label="模型设置">
-        <div class="utility-form-grid">
-          <label>模型名称<input name="model" required maxlength="120" list="models" autocomplete="off" aria-describedby="model-help"></label>
-          <datalist id="models"><option value="gpt-6.1-sol"></option></datalist>
-          <label>推理强度<select name="reasoning_effort">
-            <option value="none">无（none）</option>
-            <option value="minimal">最低（minimal）</option>
-            <option value="low">轻度（low）</option>
-            <option value="medium">中等（medium）</option>
-            <option value="high">高（high）</option>
-            <option value="xhigh">更高（xhigh）</option>
-            <option value="max">最大（max）</option>
-            <option value="ultra">极高（ultra）</option>
-          </select></label>
+      <div class="profile-hero">
+        <div id="avatar-preview" class="profile-avatar-preview" aria-hidden="true"></div>
+        <div class="profile-meta">
+          <strong id="preview-name">正在读取…</strong>
+          <span id="preview-account"></span>
         </div>
-        <p id="model-help" class="hint" hidden>填写 Codex 账号支持的模型。推理越深入，通常等待越久。</p>
-        <button class="primary" type="submit" hidden>保存设置</button>
+      </div>
+      <h2 id="settings-title">基本信息</h2>
+      <fieldset disabled id="fields" aria-label="个人信息">
+        <label>显示名称<input name="name" required maxlength="60" autocomplete="name" placeholder="输入你的名字"></label>
+        <div>
+          <label style="margin-bottom:4px">选择头像</label>
+          <div id="avatar-picker" class="avatar-picker" role="radiogroup" aria-label="选择头像"></div>
+        </div>
+        <div class="action-row">
+          <button class="btn-primary" type="submit">保存设置</button>
+        </div>
       </fieldset>
-      <p id="status" class="utility-status" role="status">正在读取设置…</p>
+      <p id="status" class="utility-status" role="status">正在读取个人信息…</p>
     </form>
-    <p class="utility-note">设置用于新任务和新聊天。插件同步后，请退出并重开 Codex。</p>
   </main>
 </body>
 </html>
