@@ -11,12 +11,7 @@ import zipfile
 
 NAME = 'research-proposal-coach'
 REVIEW_NAME = 'research-proposal-review'
-PACKAGES = {
-    NAME: ('SKILL.md', 'references/yau-review.md', 'references/yau-awarded-papers.md',
-           'references/workflow.md', 'references/search-evidence.md', 'references/objects-recheck.md',
-           'references/research-types.md', 'references/deliverable-defense.md', 'references/retained-cases.md'),
-    REVIEW_NAME: ('SKILL.md', 'references/workflow.md'),
-}
+PACKAGES = {NAME: ('SKILL.md',), REVIEW_NAME: ('SKILL.md',)}
 FILES = PACKAGES[NAME]
 
 

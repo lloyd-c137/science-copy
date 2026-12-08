@@ -133,14 +133,20 @@ class CoachLauncher:
                 card=dict(card,_opening_answer=json.loads(answer_file.read_text("utf-8"))["text"])
             if self.workspaces:
                 session_file=folder/'session.json'
+                v2=card.get('_v2_context') or {}
+                active={k:v2.get(k) for k in ('branch_id','stage_instance_id','stage_id','stage_version')}
                 if session_file.exists():
                     session=json.loads(session_file.read_text('utf-8'))
-                else:
+                else: session={}
+                if session.get('project')!=card['id'] or any(session.get(k)!=v for k,v in active.items()):
                     session={'token':uuid.uuid4().hex,'project':card['id'],'step':card.get('current_step',1),
-                             'cycle':card['steps'][card.get('current_step',1)-1].get('cycle',1)}
+                             'cycle':card['steps'][card.get('current_step',1)-1].get('cycle',1),
+                             'branch_id':v2.get('branch_id'),'stage_instance_id':v2.get('stage_instance_id'),
+                             'stage_id':v2.get('stage_id'),'stage_version':v2.get('stage_version')}
                     session_file.write_text(json.dumps(session),encoding='utf-8')
-                    sessions=internal/'sessions';sessions.mkdir(exist_ok=True)
-                    (sessions/(session['token']+'.json')).write_text(json.dumps(session),encoding='utf-8')
+                sessions=internal/'sessions';sessions.mkdir(exist_ok=True)
+                session_path=sessions/(session['token']+'.json')
+                if not session_path.exists(): session_path.write_text(json.dumps(session),encoding='utf-8')
                 card=dict(card,_stage_session=session['token'])
             binding = (internal if self.workspaces else folder) / "binding"
             binding.mkdir(exist_ok=True)
@@ -174,7 +180,7 @@ class CoachLauncher:
         if self.workspaces: folder=self.workspace(card["student_id"],card["id"])
         config_folder = folder / ".codex"
         config_folder.mkdir(exist_ok=True)
-        safe_tools = ["proposal_save_handoff", "proposal_save_continuity", "proposal_save_objects", "proposal_log_search", "proposal_check_alignment", "proposal_focus", "proposal_save_deliverable", "proposal_recheck", "proposal_guide", "proposal_read_project", "proposal_submit",
+        safe_tools = ["proposal_save_handoff", "proposal_save_continuity", "proposal_save_objects", "proposal_log_search", "proposal_check_alignment", "proposal_focus", "proposal_save_deliverable", "proposal_recheck", "proposal_guide", "proposal_get_context", "proposal_list_worksheets", "proposal_create_worksheet", "proposal_list_skills", "proposal_get_skill", "proposal_read_project", "proposal_submit",
                       "proposal_revise", "proposal_reply", "proposal_open_material", "proposal_discussions", "proposal_reflect", "proposal_record", "proposal_source", "proposal_quality_record", "proposal_search_project_files", "proposal_read_project_file"]
         try:
             from .tutor_environment import profile
@@ -337,9 +343,9 @@ class CoachLauncher:
                     card['teaching_brief'] = brief(card)
                     instructions = (f"你是高中生 {card['student_name']} 的科研开题导师，项目 {card['id']}，当前导航阶段 {card.get('current_step',1)}。"
                                     f"本轮认知活动：{card['teaching_brief']['purpose']}；参考{card['teaching_brief']['activity_reference']}。优先接续当前活动与焦点，导航阶段仅限定完成门槛。"
-                                    "本次已注入完整主Skill与限长接续包，无需重复读取；接续包不是全部历史，按索引仅补读当前判断相关的原文、成果与契约。后续轮次优先沿用钩子已更新版本；需要补查时带known_hash调用proposal_read_project或proposal_guide。"
+                                    "本次注入的是连接与工具使用Bootstrap，不是完整教学内容。先调用proposal_get_context确认当前动态阶段与分支，再用proposal_list_skills读取适用教学Skill索引，按需调用proposal_get_skill读取最新版本。接续包不是全部历史，按索引仅补读当前判断相关的原文、成果与契约。"
                                     "项目读写使用proposal_coach MCP，不运行终端脚本或要求学生输入技术命令。常用教学工具已配置授权；需要本人批准的操作不能代办。"
-                                    "首答简短回应学生当前需要，解释长度以理解所需为准。辅导尚需继续时留下一个可执行的下一动作或必要问题，不强制每轮追问，也不只给判断就结束。教学方法、记录时机、预算与完成条件遵循下方Skill及项目契约。")
+                                    "首答简短回应学生当前需要，解释长度以理解所需为准。辅导尚需继续时留下一个可执行的下一动作或必要问题，不强制每轮追问，也不只给判断就结束。教学方法与阶段要求遵循当前Registry Skill和项目契约，不以旧的静态阶段内容覆盖动态配置。")
                     if card.get('_stage_session'):
                         instructions += f"本会话固定阶段绑定 stage_session={card['_stage_session']}。每次调用含project_id的教学工具，都必须带这个stage_session；不能使用其他阶段编号。工具报告阶段结束后立刻回网站。"
                     guide = (skill_folder / "SKILL.md").read_text("utf-8")

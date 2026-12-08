@@ -1,0 +1,2 @@
+# Official MCP Python SDK with Streamable HTTP transport and OAuth provider routes.
+mcp==2.3.0

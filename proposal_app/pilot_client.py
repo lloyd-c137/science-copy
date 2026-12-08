@@ -595,26 +595,7 @@ class Bridge:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('serve', 'connect'))
-    parser.add_argument('--origin', required=True)
-    parser.add_argument('--local', action='store_true')
-    args = parser.parse_args()
-    origin = mcp.server_url(args.origin)
-    folder = state_folder()
-    os.environ['PROPOSAL_CLIENT_DIR'] = str(folder / 'tool-state')
-    try:
-        if args.action == 'connect':
-            pair(origin, folder, local=args.local)
-            print('教学账号已连接。回开题手记，打开或继续 Codex 聊天。', flush=True)
-        else:
-            bridge = Bridge(origin, folder).start()
-            try:
-                mcp.serve(tools=TOOLS, runner=bridge)
-            finally:
-                bridge.close()
-    except (mcp.ToolError, ValueError, OSError, sqlite3.Error) as error:
-        sys.exit(str(error))
+    raise SystemExit("本地 stdio Bridge 和连接码入口已退役。请按 /agent.md 使用 Remote MCP OAuth；对话同步请使用独立 Codex Hook。")
 
 
 if __name__ == '__main__':

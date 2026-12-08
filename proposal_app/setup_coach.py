@@ -7,11 +7,9 @@ import subprocess
 import sys
 
 if __package__:
-    from .coach_mcp import DEFAULT_SERVER, ToolError, connect
-    from .skill_distribution import install as install_skill
+    from .coach_mcp import ToolError
 else:
-    from coach_mcp import DEFAULT_SERVER, ToolError, connect
-    from skill_distribution import install as install_skill
+    from coach_mcp import ToolError
 
 
 @lru_cache(maxsize=1)
@@ -47,16 +45,7 @@ def codex_binary():
 
 
 def main():
-    binary = codex_binary()
-    if not binary:
-        sys.exit("这台电脑上还没找到 Codex。请先安装并登录，再打开本程序。")
-    print("将把本机 Codex 连接到你的开题工作台。请用与网站相同的教学账号登录。")
-    origin = input(f"教学网站地址（本机体验直接回车，默认 {DEFAULT_SERVER}）：").strip() or DEFAULT_SERVER
-    connect(origin, None)
-    install_skill(Path.home(), origin)
-    subprocess.run([str(binary), "mcp", "add", "proposal_coach", "--", sys.executable,
-                    str(Path(__file__).with_name("coach_mcp.py").resolve()), "serve"], check=True)
-    print("教学工具已登记。回到本地工作台点「和导师开始讨论」，导师会自动读取项目并发起第一问。")
+    raise ToolError("本地安装器和 stdio MCP 已退役。请打开官方 /agent.md，配置 Remote MCP 并由本人完成 OAuth 授权。")
 
 
 if __name__ == "__main__":

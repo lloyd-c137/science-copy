@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Connections · 开题手记</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/craft.css">
+  <link rel="stylesheet" href="/site-visual.css">
+  <style>
+    .site-mast-actions { display: flex; align-items: center; gap: 10px; }
+    .agent-card + .agent-card { margin-top: 16px; }
+    .sync-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+    .sync-box h3 { font-size: 16px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+    .sync-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+    .sync-fields label { display: grid; gap: 6px; font-size: 13px; color: var(--ink); }
+    @media (max-width: 680px) { .sync-fields { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="site-mast">
+    <a href="/" class="site-brand"><img src="/mark.svg" width="26" height="26" alt="">开题手记</a>
+    <div class="site-mast-actions">
+      <a class="btn-secondary" href="/manage.html">教学管理</a>
+      <a class="site-back" href="/">返回工作台</a>
+    </div>
+  </header>
+  <main class="utility-main">
+    <header>
+      <h1>Agent Connections</h1>
+      <p>Agent 长期绑定你的账号。每次对话再选择项目、分支和当前阶段。撤销后，Agent 的访问令牌和已授权对话同步立即失效。</p>
+    </header>
+    <section class="utility-card">
+      <div class="card-head">
+        <h2>连接新 Agent</h2>
+        <span class="status info">Remote MCP · OAuth</span>
+      </div>
+      <p>把这条官方接入指令发送给你的 Agent。它会使用原生 Remote MCP 和 OAuth；你只在本网站授权页面确认账号和权限。</p>
+      <pre id="instruction" class="code-block"></pre>
+      <div class="action-row">
+        <button id="copy" type="button" class="btn-primary">复制接入指令</button>
+      </div>
+    </section>
+    <section class="utility-card">
+      <div class="card-head">
+        <h2>已连接 Agent</h2>
+      </div>
+      <div id="agents">正在读取…</div>
+    </section>
+    <p id="status" class="utility-status" role="status"></p>
+  </main>
+  <script src="/agent-connections.js" defer></script>
+</body>
+</html>

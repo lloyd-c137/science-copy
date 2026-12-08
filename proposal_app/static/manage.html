@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>教学管理 · 开题手记</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/craft.css">
+  <link rel="stylesheet" href="/site-visual.css">
+  <style>
+    .manage {
+      width: min(100% - 36px, 960px);
+      margin: 0 auto;
+      padding: clamp(22px, 4vw, 38px) 0 56px;
+    }
+    .manage-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      margin-bottom: 22px;
+    }
+    .manage-head h1 {
+      margin: 0;
+      font-size: clamp(1.75rem, 4vw, 2.25rem);
+      line-height: 1.25;
+    }
+    .manage-who {
+      color: var(--muted);
+      font-size: .92rem;
+    }
+    .manage nav {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 18px 0 22px;
+      padding: 6px;
+      background: #ecebf1;
+      border-radius: 12px;
+    }
+    .manage nav button {
+      margin: 0;
+      padding: 8px 14px;
+      min-height: 38px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background .15s ease, color .15s ease;
+    }
+    .manage nav button:hover {
+      background: rgba(255, 255, 255, .65);
+      color: var(--ink);
+    }
+    .manage nav button.active,
+    .manage nav:not(:has(.active)) button:first-child {
+      background: var(--surface);
+      color: var(--accent);
+      font-weight: 650;
+      box-shadow: 0 1px 3px #25223814;
+    }
+    .manage section,
+    .manage article {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: clamp(16px, 3vw, 24px);
+      margin: 12px 0;
+      box-shadow: 0 3px 10px #25253506;
+    }
+    .manage section h2,
+    .manage article h2 {
+      margin: 0 0 14px;
+      font-size: 1.2rem;
+    }
+    .manage article > strong {
+      font-size: 1.02rem;
+      color: var(--ink);
+    }
+    .manage article > p {
+      color: var(--muted);
+      margin: 4px 0 12px;
+    }
+    .manage label {
+      display: block;
+      font-weight: 550;
+      font-size: .93rem;
+      color: var(--ink);
+      margin: .75rem 0;
+    }
+    .manage label > :is(input, textarea, select) {
+      margin-top: 6px;
+    }
+    .manage input:not([type="checkbox"]),
+    .manage textarea,
+    .manage select {
+      display: block;
+      width: 100%;
+      padding: 10px 13px;
+      border: 1px solid #d9d9e3;
+      border-radius: 9px;
+      background: #fdfdff;
+      color: var(--ink);
+      font: inherit;
+    }
+    .manage textarea { min-height: 108px; }
+    .manage form button:not(.btn-secondary):not(.btn-danger),
+    .manage article > button:not(.btn-secondary):not(.btn-danger),
+    .manage section > button:not(.btn-secondary):not(.btn-danger) {
+      min-height: 40px;
+      padding: 8px 18px;
+      border: 0;
+      border-radius: 9px;
+      background: var(--action);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 550;
+      cursor: pointer;
+      margin: 8px 6px 0 0;
+      transition: background .15s ease;
+    }
+    .manage form button:not(.btn-secondary):not(.btn-danger):hover,
+    .manage article > button:not(.btn-secondary):not(.btn-danger):hover,
+    .manage section > button:not(.btn-secondary):not(.btn-danger):hover {
+      background: var(--action-hover);
+    }
+    .manage .quiet { color: var(--muted); }
+    .manage .row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .manage pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: var(--paper);
+      padding: 12px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      font-size: 13px;
+    }
+    .manage #notice {
+      position: sticky;
+      top: 12px;
+      z-index: 10;
+      background: #fef9e8;
+      border: 1px solid #ebd99e;
+      color: #755618;
+      padding: 10px 14px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      font-size: .92rem;
+    }
+    .manage #notice:empty { display: none; }
+    .manage [hidden] { display: none !important; }
+    .site-mast-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    @media (max-width: 600px) {
+      .manage-who { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-mast">
+    <a href="/" class="site-brand"><img src="/mark.svg" width="26" height="26" alt="">开题手记</a>
+    <div class="site-mast-right">
+      <span id="who" class="manage-who"></span>
+      <a class="site-back" href="/">返回工作台</a>
+    </div>
+  </header>
+  <main class="manage">
+    <header class="manage-head">
+      <h1>教学管理</h1>
+    </header>
+    <div id="notice" role="status"></div>
+    <div id="app"></div>
+  </main>
+  <script defer src="/manage.js"></script>
+</body>
+</html>

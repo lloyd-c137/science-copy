@@ -18,7 +18,7 @@ else:
 
 MARKET = 'research-coach-local'
 PLUGIN = 'research-coach'
-VERSION = '1.3.15'
+VERSION = '2.0.0'
 
 
 def codex():

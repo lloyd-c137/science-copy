@@ -54,7 +54,17 @@ class ResearchHTTP:
     def link(self,source,target,relation):
         return dict(id='L-'+source+'-'+target,from_ref=self.ref(source),to_ref=dict(type='object',id=target,revision=1),relation=relation,reason='合成验收中具体依赖')
     def progress(self,n,data=None,expect=200):
-        return self.write('progress',dict(workflow_version='tanyue-v1',step=n,data=data or {'summary':'合成测试：核对本阶段'},confirmed=True,complete=True),expect,web=True)
+        context=self.t.api(f"/v2/projects/{self.card['id']}/context",self.t.student)
+        branch=context['active_branch']
+        reflection=''
+        if expect!=422:
+            reflection=(data or {}).get('summary','合成测试：核对本阶段')
+        request=self.t.api(f"/v2/projects/{self.card['id']}/requests",'cookie:'+self.t.student,{
+            'kind':'STAGE_ADVANCE','branch_id':branch['id'],'reflection':reflection},expect if expect==422 else 200)
+        if expect==422:return request
+        result=self.t.api(f"/v2/review-requests/{request['id']}",'cookie:'+self.t.teacher,{'decision':'APPROVED'})
+        self.card=self.t.api(f"/projects/{self.card['id']}",self.t.student)
+        return result
     def stage_a(self):
         self.obj('curiosity','curiosity',dict(observation='近路也会迟到',why_care='想准时到校',student_quote_ref='observation'))
         self.obj('question','question',dict(wording='近路更稳定吗？',question_type='measurement',importance='关系到准时'))

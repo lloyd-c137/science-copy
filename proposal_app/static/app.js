@@ -7,6 +7,9 @@ const state = {
   user: null,
   home: null,
   project: null,
+  agents: null,
+  manageTab: null,
+  manageProject: "",
   tab: "work",
   step: 1,
   activity: "",
@@ -172,10 +175,36 @@ async function signIn(username, password) {
   state.activity = "";
   await home();
 }
+async function refreshAgents() {
+  if (teacher()) return [];
+  try {
+    const rows = await api("agents");
+    state.agents = Array.isArray(rows) ? rows.filter(a => !a.revoked) : [];
+  } catch {
+    state.agents = [];
+  }
+  return state.agents;
+}
+function agentOnboardingBanner() {
+  if (state.tab !== "work") return "";
+  if (!teacher() && Array.isArray(state.agents) && state.agents.length > 0) return "";
+  const isTeacher = teacher();
+  return '<section class="sub-card tone-purple onboarding-banner" aria-label="连接 Agent 引导">' +
+    '<div class="card-head"><strong>' + (isTeacher ? '连接你的 AI Agent 辅助审阅' : '尚未连接你的 AI Agent') + '</strong><span class="status pending">' + (isTeacher ? 'Agent 接入' : '第 1 步') + '</span></div>' +
+    '<p>' + (isTeacher
+      ? '使用 Codex 等支持 Remote MCP 的 Agent 辅助梳理学生进展、生成审阅建议与教学反馈。'
+      : '开题辅导讨论在你的 Agent（如 Codex）中进行，本页负责展示任务、沉淀记录与老师审阅。连接后即可直接开始讨论。') + '</p>' +
+    '<div class="action-row">' +
+      '<button type="button" class="btn-primary" data-action="launch">' + (isTeacher ? '连接 / 启动 Agent →' : '立即连接 Agent →') + '</button>' +
+      '<a class="btn-secondary" href="/agent-connections.html">查看接入指南</a>' +
+    '</div></section>';
+}
 async function home() {
   state.home = await api("home");
   state.user = state.home.user;
   state.project = null;
+  state.manageTab = null;
+  if (!teacher() && state.agents === null) refreshAgents().then(() => { if (!state.project) renderHome(); else if (state.tab === 'work') renderProject(); });
   const projects = state.home.projects || [];
   if (returnProjectId) {
     const target = returnProjectId;
@@ -208,10 +237,23 @@ function renderTeacherHome() {
     const activity=acts.find(a=>String(a.id)===String(p.activity_id))?.title||'';
     return '<article class="queue-row"><div class="queue-person"><strong>'+esc(p.student_name)+'</strong>'+(!state.activity&&activity?'<span>'+esc(activity)+'</span>':'')+'</div><div class="queue-content"><h3>'+esc(p.title||'尚未确定题目')+'</h3>'+(note?'<p>'+esc(note)+'</p>':'')+researchTeacherSummary(p)+(key==='supplement'?'<div class="queue-deadline'+(overdue?' overdue':'')+'">'+esc(r.owner||'学生')+'负责'+(r.due?' · '+esc(r.due)+' 复核'+(overdue?' · 已到复核时间':r.due===date?' · 今天复核':''):'')+'</div>':'')+'</div>'+btn('project',action+' '+icon('arrow',15),key==='review'?'primary':'secondary','data-id="'+esc(p.id)+'"')+'</article>';
   }).join('');
-  app.innerHTML=mast()+'<main id="main" class="wrap teacher-dashboard"><header class="dashboard-heading"><div><h1>老师工作台</h1></div>'+btn('publish',icon('plus')+' 发布活动','secondary')+'</header><div class="dashboard-tools"><select aria-label="筛选开题活动" id="activity-filter"><option value="">全部活动</option>'+acts.map(a=>'<option value="'+esc(a.id)+'" '+(String(a.id)===state.activity?'selected':'')+'>'+esc(a.title)+'</option>').join('')+'</select><div>'+ (state.activity?btn('edit-activity','修改活动要求','text-btn'):'')+btn('refresh-roster','刷新','text-btn')+'</div></div><nav class="queue-counts" aria-label="按学生状态筛选">'+groups.map(([key,label])=>btn('roster-filter','<span>'+label+'</span><strong>'+counts[key]+'</strong>','queue-count '+key+(state.rosterFilter===key?' selected':''),'data-key="'+key+'" aria-pressed="'+(state.rosterFilter===key)+'"')).join('')+'</nav><div class="queue-list-heading"><h2>'+(state.rosterFilter==='all'?'学生待办与进展':groups.find(g=>g[0]===state.rosterFilter)[1])+'</h2>'+btn('roster-filter','查看全部 · '+projects.length,'text-btn','data-key="all" aria-pressed="'+(state.rosterFilter==='all')+'"')+'</div>'+groups.filter(([key])=>state.rosterFilter==='all'||state.rosterFilter===key).map(([key,label,action])=>counts[key]?'<section class="queue-group" aria-label="'+label+'"><h2>'+label+'<span>'+counts[key]+'</span></h2>'+rows(key,action)+'</section>':'').join('')+((state.rosterFilter==='all'?projects.length:counts[state.rosterFilter])?'':'<p class="queue-empty">'+(projects.length?'当前活动没有这类学生。':acts.length?'这个范围内还没有学生项目。':'还没有开题活动，点击右上方“发布活动”开始。')+'</p>')+'</main>';
+  app.innerHTML=mast()+'<main id="main" class="wrap teacher-dashboard"><header class="dashboard-heading"><div><h1>老师工作台</h1></div>'+btn('publish',icon('plus')+' 发布活动','secondary')+'</header>' +
+    '<section class="sub-card tone-purple onboarding-banner" aria-label="连接 Agent 引导">' +
+      '<div class="card-head"><strong>连接你的 AI Agent 辅助教学与审阅</strong><span class="status info">Remote MCP</span></div>' +
+      '<p>可将你的 Codex 等 Agent 接入开题手记，辅助审阅学生开题、设计阶段任务或批改反馈。</p>' +
+      '<div class="action-row"><a class="btn-primary" href="/agent-connections.html">接入 / 查看 Agent 指南 →</a><button type="button" class="btn-secondary" data-action="manage-tab" data-key="stage">进入教学管理</button></div>' +
+    '</section>' +
+    '<div class="dashboard-tools"><select aria-label="筛选开题活动" id="activity-filter"><option value="">全部活动</option>'+acts.map(a=>'<option value="'+esc(a.id)+'" '+(String(a.id)===state.activity?'selected':'')+'>'+esc(a.title)+'</option>').join('')+'</select><div>'+ (state.activity?btn('edit-activity','修改活动要求','text-btn'):'')+btn('refresh-roster','刷新','text-btn')+'</div></div><nav class="queue-counts" aria-label="按学生状态筛选">'+groups.map(([key,label])=>btn('roster-filter','<span>'+label+'</span><strong>'+counts[key]+'</strong>','queue-count '+key+(state.rosterFilter===key?' selected':''),'data-key="'+key+'" aria-pressed="'+(state.rosterFilter===key)+'"')).join('')+'</nav><div class="queue-list-heading"><h2>'+(state.rosterFilter==='all'?'学生待办与进展':groups.find(g=>g[0]===state.rosterFilter)[1])+'</h2>'+btn('roster-filter','查看全部 · '+projects.length,'text-btn','data-key="all" aria-pressed="'+(state.rosterFilter==='all')+'"')+'</div>'+groups.filter(([key])=>state.rosterFilter==='all'||state.rosterFilter===key).map(([key,label,action])=>counts[key]?'<section class="queue-group" aria-label="'+label+'"><h2>'+label+'<span>'+counts[key]+'</span></h2>'+rows(key,action)+'</section>':'').join('')+((state.rosterFilter==='all'?projects.length:counts[state.rosterFilter])?'':'<p class="queue-empty">'+(projects.length?'当前活动没有这类学生。':acts.length?'这个范围内还没有学生项目。':'还没有开题活动，点击右上方“发布活动”开始。')+'</p>')+'</main>';
 }
 async function openProject(projectId) {
   state.project = await api("projects/" + encodeURIComponent(projectId));
+  state.manageTab = null;
+  recordRecentVisit({
+    type: 'project',
+    id: state.project.id,
+    title: isResearch() ? researchProjectTitle(state.project) : (state.project.title || '研究项目'),
+    sub: teacher() ? (state.project.student_name || '学生项目') : (state.project.activity?.title || '我的项目'),
+  });
   state.step = Number(state.project.current_step) || 1;
   state.tab = "work";
   state.discussions = null;
@@ -219,6 +261,7 @@ async function openProject(projectId) {
   state.reviewDraft = null;
   state.reviewDraftStale = false;
   if (teacher()) await loadReviewDraft();
+  else if (state.agents === null) refreshAgents().then(() => { if (state.project?.id === projectId && state.tab === 'work') renderProject(); });
   renderProject();
 }
 const current = () =>
@@ -315,7 +358,7 @@ function renderProject() {
   if(state.tab!=="learning")markRead(state.tab);
   const body=state.tab==='research' ? researchWorkspace() : state.tab==='work' ? craftTaskLayout(workView()) : state.tab==='card' ? cardView() : state.tab==='files' ? fileView() : state.tab==='learning' ? learningView() : feedbackView();
   app.innerHTML=mast()+'<main id="main" class="wrap project-page '+(teacher()?'teacher-page':'student-page')+'">'+craftProjectChrome(p)+
-    '<div class="tab-body'+(previousTab&&previousTab!==state.tab?' tab-enter':'')+'" id="tab-body" data-view="'+esc(state.tab)+'">'+body+((isResearch()?state.tab==='research':['work','card','research'].includes(state.tab))?qualityView(p):'')+(isResearch()&&state.tab==='research'?projectVersionHistory(p):'')+'</div></main>';
+    '<div class="tab-body'+(previousTab&&previousTab!==state.tab?' tab-enter':'')+'" id="tab-body" data-view="'+esc(state.tab)+'">'+agentOnboardingBanner()+body+((isResearch()?state.tab==='research':['work','card','research'].includes(state.tab))?qualityView(p):'')+(isResearch()&&state.tab==='research'?projectVersionHistory(p):'')+'</div></main>';
   if(previousTab&&previousTab!==state.tab)window.scrollTo(0,0);
   celebrateStage();
 }
@@ -360,7 +403,7 @@ function workView() {
   if (!teacher()) {
     const starting = isCurrent && num === 1 && !Object.values(s.data || {}).some(Boolean);
     const waiting = p.status === "review" && isCurrent;
-    const heading = waiting ? "开题卡已提交，等待老师审阅" : starting ? "先聊一件让你好奇的事" : names[num - 1];
+    const heading = waiting ? "开题卡已提交，等待老师审阅" : names[num - 1];
     const action = starting ? "生活里的观察、喜欢的学科，或老师给的方向，都可以作为起点。" : p.next_action || s.goal;
     const primary = isCurrent && !reviewed && !waiting
       ? (num === 6 ? btn("edit", "核对并提交老师审阅", "primary") + btn("launch", "请AI教练帮忙 " + icon("out", 16), "text-link") : btn("launch", (starting ? "跟AI教练开始讨论" : "继续跟AI教练讨论") + " " + icon("out", 16), "primary") + btn("edit", draft ? "继续填写草稿" : "整理讨论成果", "text-link"))
@@ -1161,20 +1204,117 @@ function workspaceDialog(continueAfter=false) {
   const w=state.project.workspace || {};
   dialog('设置课题文件夹', '<p class="workspace-intro">成果、文献和讨论记录将保存在这个文件夹。</p><form data-form="workspace" data-continue="'+(continueAfter?'yes':'no')+'"><label>存放位置<input name="parent" value="'+esc(w.recommended || '')+'" required autocomplete="off" spellcheck="false"></label><div class="workspace-choose">'+btn('pick-folder','选择其他文件夹…','text-link')+'</div><div class="workspace-preview"><span>将创建</span><strong>'+esc(w.folder_name || '我的研究项目')+'</strong><small>各阶段共用此文件夹。若重名，系统会自动加编号。</small></div><p class="error" role="alert"></p><button type="submit" class="primary">'+(continueAfter?'保存位置，开始讨论':'保存位置')+'</button></form>');
 }
+async function agentOnboardingDialog() {
+  const p = state.project;
+  const activeAgents = await refreshAgents();
+  const origin = location.origin;
+  const connectPrompt = `请读取并遵循 ${origin}/agent.md，然后连接开题手记。`;
+  const stageNum = Number(p.current_step) || 1;
+  const stageName = names[stageNum - 1] || `第 ${stageNum} 阶段`;
+  const projectTitle = isResearch() ? researchProjectTitle(p) : (p.title && p.title !== "尚未确定题目" ? p.title : p.activity?.title || "我的研究项目");
+  const discussPrompt = teacher()
+    ? `${origin}/agent.md\n\n请连接我负责审阅的研究项目：${projectTitle}（编号 ${p.id}），学生：${p.student_name || ''}，当前阶段：${stageName}。请读取项目上下文与学生记录，协助梳理研究质量并给出审阅建议。`
+    : `${origin}/agent.md\n\n请连接我的研究项目：${projectTitle}（编号 ${p.id}），当前阶段：${stageName}。请先读取当前上下文并确认当前阶段目标，再开始辅导讨论；不要代替我提交正式申请或审批。`;
+
+  function stepsMarkup(step) {
+    return '<ol class="coach-wizard-steps" aria-label="连接与开始讨论步骤">' +
+      [['1', '连接 Agent'], ['2', '发送课题指令'], ['3', '回网页核对']].map(([n, label], idx) => {
+        const i = idx + 1;
+        const cls = i < step ? ' class="complete"' : '';
+        const cur = i === step ? ' aria-current="step"' : '';
+        return `<li${cls}${cur}><span class="coach-step-number">${i < step ? '✓' : n}</span><span>${label}</span></li>`;
+      }).join('') + '</ol>';
+  }
+
+  function showConnectStep() {
+    let pollTimer = null;
+    const stopPoll = () => {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      window.removeEventListener('focus', checkNow);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    const checkNow = async () => {
+      if (!sheet.open || !sheet.querySelector('[data-onboard-connect-code]')) return stopPoll();
+      const found = await refreshAgents();
+      if (found.length > 0) {
+        stopPoll();
+        if (state.project?.id === p.id && state.tab === 'work') renderProject();
+        showDiscussStep(found, true);
+      }
+    };
+    const onVisible = () => { if (!document.hidden) checkNow(); };
+
+    dialog('连接你的 AI Agent', stepsMarkup(1) +
+      '<div class="sub-card tone-purple">' +
+        '<div class="card-head"><strong>第 1 步：授权 Agent 接入</strong><span class="status info">Remote MCP · OAuth</span></div>' +
+        '<p>复制下方官方接入指令，粘贴发送给你的 Agent（如 Codex）。它会自动发起授权，你只需在弹出的网站授权页确认，完成后本页面将自动刷新。</p>' +
+        '<pre class="code-block" data-onboard-connect-code></pre>' +
+        '<p class="utility-status" data-onboard-status role="status">正在等待 Agent 授权连接…</p>' +
+        '<div class="action-row">' +
+          '<button type="button" class="btn-primary" data-onboard-copy>复制接入指令</button>' +
+          '<a class="btn-secondary" href="/agent-connections.html" target="_blank" rel="noopener">查看已连接的 Agent ↗</a>' +
+        '</div>' +
+      '</div>');
+    sheet.querySelector('[data-onboard-connect-code]').textContent = connectPrompt;
+    const statusEl = sheet.querySelector('[data-onboard-status]');
+    const copyBtn = sheet.querySelector('[data-onboard-copy]');
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(connectPrompt);
+        copyBtn.textContent = '已复制 ✓';
+        statusEl.textContent = '已复制接入指令，请发送给你的 Agent 并完成 OAuth 授权，授权后将自动跳转。';
+        statusEl.dataset.state = 'success';
+      } catch {
+        statusEl.textContent = '无法自动复制，请手动复制上方指令。';
+        statusEl.dataset.state = 'error';
+      }
+    });
+    pollTimer = setInterval(checkNow, 2500);
+    window.addEventListener('focus', checkNow);
+    document.addEventListener('visibilitychange', onVisible);
+    sheet.addEventListener('close', stopPoll, { once: true });
+  }
+
+  function showDiscussStep(agents, justConnected = false) {
+    const namesList = agents.map(a => esc(a.name)).join('、');
+    dialog(justConnected ? '连接成功，开始讨论' : '在 Agent 中开始讨论',
+      (justConnected ? stepsMarkup(2) : '') +
+      '<div class="sub-card">' +
+        '<div class="card-head"><strong>' + esc(stageName) + '</strong><span class="status approved">已连接 ' + namesList + '</span></div>' +
+        '<p>将下方指令发送给你的 Agent，即可直接围绕当前课题与阶段开展讨论：</p>' +
+        '<pre class="code-block" data-onboard-discuss-code></pre>' +
+        '<p class="utility-status" data-onboard-status role="status"></p>' +
+        '<div class="action-row">' +
+          '<button type="button" class="btn-primary" data-onboard-copy-prompt>复制阶段启动指令</button>' +
+          '<a class="btn-secondary" href="/agent-connections.html" target="_blank" rel="noopener">管理 Agent 与对话同步 ↗</a>' +
+        '</div>' +
+      '</div>' +
+      '<div class="sub-card tone-green">' +
+        '<p style="margin:0"><strong>下一步：</strong>在 Agent 中完成本阶段讨论并记录成果后，回到本页点击「核对阶段成果」即可整理并提交老师审阅。</p>' +
+      '</div>');
+    sheet.querySelector('[data-onboard-discuss-code]').textContent = discussPrompt;
+    const statusEl = sheet.querySelector('[data-onboard-status]');
+    const copyBtn = sheet.querySelector('[data-onboard-copy-prompt]');
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(discussPrompt);
+        copyBtn.textContent = '已复制 ✓';
+        statusEl.textContent = '已复制阶段启动指令，去你的 Agent 对话框粘贴发送即可。';
+        statusEl.dataset.state = 'success';
+      } catch {
+        statusEl.textContent = '无法自动复制，请手动复制上方指令。';
+        statusEl.dataset.state = 'error';
+      }
+    });
+  }
+
+  if (activeAgents.length > 0) showDiscussStep(activeAgents, false);
+  else showConnectStep();
+}
+
 async function launchDialog() {
   if (state.project.plugin_pilot) return launchPluginDialog();
-  if(state.project.workspace && !state.project.workspace.configured){workspaceDialog(true);return;}
-  const project=state.project.id;
-  if(state.project.opening_text && !coachJobs.has(project)) {
-    dialog('先聊一件让你好奇的事', '<div class="static-opening">'+readableText(state.project.opening_text)+'</div><form data-form="opening-answer"><label>你的想法<textarea name="answer" rows="4" maxlength="4000" required placeholder="想到什么就说什么，不必组织成正式答案。"></textarea></label><p class="error" role="alert"></p><button type="submit" class="primary">发送想法 '+icon('arrow',16)+'</button></form>');
-    return;
-  }
-  let job=coachJobs.get(project);
-  if(job?.status==='ready'){await openPreparedCoach(job);return;}
-  if(job?.status==='starting'){showCoachWait(job);return;}
-  job={project,user:state.user.id,stage:coachStageIdentity(state.project),title:names[state.project.current_step-1],status:'starting'};
-  coachJobs.set(project,job);showCoachWait(job);
-  await prepareCoach(job);
+  return agentOnboardingDialog();
 }
 async function launchPluginDialog() {
   const project = state.project, user = state.user.id;
@@ -1259,7 +1399,7 @@ function showPluginFolder(justConnected = false, initialError = '', changingFold
     ' placeholder="选好后自动填写"></label>' +
     '<p class="error" id="pilot-path-error" role="alert"></p>' +
     '<p data-pilot-status role="status"></p>' +
-    '<p data-pilot-upgrade hidden><a href="/first-use.html">下载新版插件</a></p>' +
+    '<p data-pilot-upgrade hidden><a href="/agent-connections.html">前往 Agent 连接页</a></p>' +
     '<div class="actions"><button type="button" class="primary" data-pilot-open>打开 Codex</button></div>' +
     pluginLaunchHelp(project, '<p>选好文件夹后，可接着'+(isReview?'审阅':'讨论')+'已保存的内容。</p>' +
       (remembered && !changingFolder ? pluginChangeFolderButton(isReview) : '') +
@@ -1624,6 +1764,8 @@ async function onAction(el) {
       coachJobs.clear();coachNotice();
       state.home = null;
       state.project = null;
+      state.manageTab = null;
+      state.manageProject = "";
       login();
       break;
     case "sound":
@@ -1640,9 +1782,35 @@ async function onAction(el) {
       break;
     case "toggle-nav": craftToggleNav(); break;
     case "close-nav": craftCloseNav(true); break;
+    case "toggle-sidebar": {
+      const next = !cfSidebarCollapsed();
+      try { localStorage.setItem('cf-sidebar-collapsed', next ? '1' : '0'); } catch {}
+      document.body.classList.toggle('sidebar-collapsed', next);
+      const b = document.querySelector('.cf-collapse-btn');
+      if (b) {
+        b.title = next ? '展开侧边栏' : '收起侧边栏';
+        b.setAttribute('aria-label', b.title);
+        b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (next ? '<path d="m9 18 6-6-6-6"/>' : '<path d="m15 18-6-6 6-6"/>') + '</svg>';
+      }
+      break;
+    }
+    case "toggle-cf-section": {
+      const key = el.dataset.section;
+      const sec = el.closest('[data-cf-section]');
+      if (!key || !sec) break;
+      const open = !sec.classList.contains('is-open');
+      sec.classList.toggle('is-open', open);
+      el.setAttribute('aria-expanded', String(open));
+      try { localStorage.setItem('cf-nav-open:' + key, open ? '1' : '0'); } catch {}
+      break;
+    }
     case "projects":
     case "refresh-projects":
-      state.home=await api("home"); state.project=null; renderHome(); break;
+      state.home=await api("home"); state.project=null; state.manageTab=null; renderHome(); break;
+    case "manage-tab":
+      state.project=null; state.manageTab=el.dataset.key||'stage';
+      recordRecentVisit({ type: 'manage', id: state.manageTab, title: MANAGE_LABELS[state.manageTab] || state.manageTab, sub: '教学管理' });
+      await renderTeacherManage(); break;
     case "project-tab":
       await openProject(el.dataset.id); state.tab=el.dataset.key; renderProject();
       if(state.tab==='learning')await loadDiscussions();

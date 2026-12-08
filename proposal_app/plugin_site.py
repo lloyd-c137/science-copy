@@ -105,6 +105,9 @@ def init_schema(db):
       CREATE INDEX IF NOT EXISTS plugin_turns_entry ON plugin_turns(entry);
       CREATE INDEX IF NOT EXISTS plugin_messages_turn ON plugin_messages(turn,ordinal);
     ''')
+    columns={row['name'] for row in db.execute('PRAGMA table_info(plugin_entry_meta)')}
+    if 'branch_id' not in columns: db.execute('ALTER TABLE plugin_entry_meta ADD COLUMN branch_id TEXT')
+    if 'stage_instance_id' not in columns: db.execute('ALTER TABLE plugin_entry_meta ADD COLUMN stage_instance_id TEXT')
 
 
 def digest(value):
@@ -158,18 +161,24 @@ def entry(handler, db, card, user, body=None):
     if body.get('reuse') is True and not db.execute('''SELECT 1 FROM plugin_workspace_claims
         WHERE device=? AND workspace_hash=? AND project=?''', (device, workspace_hash, card['id'])).fetchone():
         raise PilotError(409, '请在这台电脑上重新选择文件夹。', 'workspace_reselection_required')
+    v2=card.get('_v2_context') or {}
+    branch_id,stage_instance_id=v2.get('branch_id'),v2.get('stage_instance_id')
     step = card['current_step'] if role == 'student' else 0
     cycle = card['steps'][step - 1].get('cycle', 1) if step else 1
-    scope = f'{step}:{cycle}' if step else fixed_submission(card)
+    if branch_id and stage_instance_id:
+        position=db.execute('SELECT position FROM v2_stages WHERE id=?',(v2.get('stage_id'),)).fetchone()
+        step=(position['position']+1) if position else step
+        cycle=1
+    scope = f'{step}:{cycle}' if role == 'student' else fixed_submission(card)
     recovery = body.get('recovery') is True
     saved = db.execute("""SELECT e.*,m.workspace_hash,m.predecessor FROM plugin_entries e
         JOIN plugin_entry_meta m ON e.key=m.entry WHERE e.project=? AND m.owner=? AND m.role=?
-        AND m.scope=? AND m.current=1 AND m.predecessor IS NULL ORDER BY e.created DESC LIMIT 1""",
-        (card['id'], user['id'], role, scope)).fetchone()
+        AND m.scope=? AND m.branch_id IS ? AND m.stage_instance_id IS ? AND m.current=1 AND m.predecessor IS NULL ORDER BY e.created DESC LIMIT 1""",
+        (card['id'], user['id'], role, scope, branch_id, stage_instance_id)).fetchone()
     # A replacement is current even though its predecessor is retained for history.
     bound = db.execute("""SELECT e.*,m.workspace_hash FROM plugin_entries e JOIN plugin_entry_meta m ON e.key=m.entry
-        WHERE e.project=? AND m.owner=? AND m.role=? AND m.scope=? AND m.current=1 AND e.thread IS NOT NULL
-        ORDER BY e.created DESC LIMIT 1""", (card['id'],user['id'],role,scope)).fetchone()
+        WHERE e.project=? AND m.owner=? AND m.role=? AND m.scope=? AND m.branch_id IS ? AND m.stage_instance_id IS ? AND m.current=1 AND e.thread IS NOT NULL
+        ORDER BY e.created DESC LIMIT 1""", (card['id'],user['id'],role,scope,branch_id,stage_instance_id)).fetchone()
     if bound:
         saved = bound
     if recovery:
@@ -178,7 +187,7 @@ def entry(handler, db, card, user, body=None):
             recovery = False
         else:
             saved = db.execute("""SELECT e.*,m.workspace_hash FROM plugin_entries e JOIN plugin_entry_meta m ON e.key=m.entry
-                WHERE m.predecessor=? AND m.current=1 AND e.thread IS NULL ORDER BY e.created LIMIT 1""", (bound['key'],)).fetchone()
+                WHERE m.predecessor=? AND m.branch_id IS ? AND m.stage_instance_id IS ? AND m.current=1 AND e.thread IS NULL ORDER BY e.created LIMIT 1""", (bound['key'],branch_id,stage_instance_id)).fetchone()
     if saved and saved['workspace_hash'] != workspace_hash:
         if saved['thread']:
             raise PilotError(409, '路径已改变，请使用“恢复本机讨论”核验新目录。')
@@ -186,8 +195,8 @@ def entry(handler, db, card, user, body=None):
     if not saved:
         key = secrets.token_hex(16)
         db.execute('INSERT INTO plugin_entries VALUES (?,?,?,?,NULL,?)',(key,card['id'],step,cycle,time.time()))
-        db.execute('INSERT INTO plugin_entry_meta VALUES (?,?,?,?,?,?,1)',
-                   (key,user['id'],role,workspace_hash,scope,bound['key'] if recovery else None))
+        db.execute('INSERT INTO plugin_entry_meta(entry,owner,role,workspace_hash,scope,predecessor,current,branch_id,stage_instance_id) VALUES (?,?,?,?,?,?,1,?,?)',
+                   (key,user['id'],role,workspace_hash,scope,bound['key'] if recovery else None,branch_id,stage_instance_id))
         thread = None
     else:
         key, thread = saved['key'], saved['thread']
@@ -196,7 +205,7 @@ def entry(handler, db, card, user, body=None):
         task = '请帮我审阅学生这次提交的开题稿，整理供我核对的建议。'
     elif recovery:
         task = '请帮我恢复之前的开题讨论，从已保存的成果接着聊。'
-    elif card['steps'][step - 1].get('cycle', 1) > 1 and (card.get('review') or {}).get('decision') == 'supplement':
+    elif step <= len(card['steps']) and card['steps'][step - 1].get('cycle', 1) > 1 and (card.get('review') or {}).get('decision') == 'supplement':
         task = '请和我一起核对老师要求补充的证据。'
     elif step == 1 and card['version'] == 1:
         task = '请带我开始探索研究问题。'
@@ -320,7 +329,7 @@ def authorize_binding(handler, db, body, bind):
         raise PilotError(401, '设备连接已失效，请重新连接教学账号。')
     key = body.get('stage_session')
     thread = parse_uuid(body.get('thread'))
-    row = db.execute("""SELECT e.*,p.student,p.card,m.owner,m.role,m.workspace_hash,m.scope,m.predecessor,m.current
+    row = db.execute("""SELECT e.*,p.student,p.card,m.owner,m.role,m.workspace_hash,m.scope,m.predecessor,m.current,m.branch_id,m.stage_instance_id
         FROM plugin_entries e JOIN projects p ON p.id=e.project JOIN plugin_entry_meta m ON m.entry=e.key
         JOIN activities a ON a.id=p.activity WHERE e.key=? AND m.owner=?
         AND ((m.role='student' AND p.student=m.owner) OR (m.role='teacher' AND a.teacher=m.owner))""",
@@ -335,8 +344,14 @@ def authorize_binding(handler, db, body, bind):
     return row,thread
 
 
-def active_entry(row, card):
+def active_entry(row, card, db=None):
     stage = row['step']
+    if row['branch_id'] and row['stage_instance_id'] and db is not None:
+        current=db.execute('SELECT b.status,b.current_stage,si.stage,si.status stage_status FROM v2_branches b JOIN v2_stage_instances si ON si.id=? AND si.branch=b.id WHERE b.id=? AND b.project=?',(row['stage_instance_id'],row['branch_id'],row['project'])).fetchone()
+        valid=bool(current and current['status']=='ACTIVE' and current['current_stage']==current['stage'] and current['stage_status']=='IN_PROGRESS')
+        return valid and (row['role']!='teacher' or (card.get('status')=='review' and fixed_submission(card)==row['scope']))
+    if db is not None:
+        return False  # legacy entries remain readable, but cannot be rebound to a v2 stage.
     if row['role'] == 'student':
         return (card['status'] == 'active' and card['current_step'] == stage and
                 card['steps'][stage-1].get('cycle', 1) == row['cycle'])
@@ -346,7 +361,7 @@ def active_entry(row, card):
 def bind_session(db,row,thread,restore_token=None,device_token=None):
     card=json.loads(row['card'])
     stage=row['step']
-    if not row['current'] or not active_entry(row,card):
+    if not row['current'] or not active_entry(row,card,db):
         raise PilotError(409,'本次讨论已结束或被恢复替代，请回网页继续。')
     device = digest(device_token) if device_token else None
     check_workspace(db, device, row['workspace_hash'], row['project'])
@@ -369,7 +384,7 @@ def bind_session(db,row,thread,restore_token=None,device_token=None):
     hashed=digest(token)
     db.execute('INSERT INTO sessions VALUES (?,?,?)',(hashed,row['owner'],time.time()+8*3600))
     if row['role']=='student':
-        db.execute('INSERT INTO coach_sessions VALUES (?,?,?,?)',(hashed,row['project'],stage,row['cycle']))
+        db.execute('INSERT INTO coach_sessions(token,project,step,cycle,branch_id,stage_instance_id) VALUES (?,?,?,?,?,?)',(hashed,row['project'],stage,row['cycle'],row['branch_id'],row['stage_instance_id']))
     else:
         db.execute('INSERT INTO scoped_sessions VALUES (?,?)',(hashed,row['project']))
     db.execute('INSERT INTO plugin_leases VALUES (?,?)',(hashed,row['key']))
@@ -382,7 +397,7 @@ def bind_session(db,row,thread,restore_token=None,device_token=None):
 
 
 def validate_lease(db,token,is_post=True):
-    row=db.execute("""SELECT m.*,e.step,e.cycle,p.card,ld.device,d.expires AS device_expires
+    row=db.execute("""SELECT m.*,e.project,e.step,e.cycle,p.card,ld.device,d.expires AS device_expires
         FROM plugin_leases l JOIN plugin_entry_meta m ON m.entry=l.entry
         JOIN plugin_entries e ON e.key=m.entry JOIN projects p ON p.id=e.project
         LEFT JOIN plugin_lease_devices ld ON ld.token=l.token
@@ -390,13 +405,13 @@ def validate_lease(db,token,is_post=True):
     if row and (is_post or row['device']):
         if row['device'] and (row['device_expires'] is None or row['device_expires'] <= time.time()):
             raise PilotError(401,'设备连接已失效，请重新连接教学账号。')
-        if not row['current'] or not active_entry(row,json.loads(row['card'])):
+        if not row['current'] or not active_entry(row,json.loads(row['card']),db):
             raise PilotError(409,'本次讨论已结束或已被替代，请回网页打开当前讨论。')
     return bool(row)
 
 
 def export_project(handler,db,row,body):
-    if row['role']!='student' or not row['current']:
+    if row['role']!='student' or not row['current'] or not row['branch_id'] or not row['stage_instance_id']:
         return {'inactive':True}
     if __package__:
         from .server import project_for
@@ -405,9 +420,9 @@ def export_project(handler,db,row,body):
         from server import project_for
         import context_archive
     user=db.execute('SELECT * FROM users WHERE id=?',(row['owner'],)).fetchone()
-    card=project_for(db,user,row['project'])
+    card=project_for(db,user,row['project'],row['branch_id'])
     card=handler.server.project_archive.enrich(card)
-    conversations,sync=discussions(db,row['project'])
+    conversations,sync=discussions(db,row['project'],row['branch_id'])
     archive=handler.server.project_archive.read(card,force=True)
     archive.update(conversations=conversations,sync=sync)
     notes=context_archive.load_notes(handler.server.project_archive.folder(card))
@@ -493,6 +508,8 @@ def handle(handler, db, action, body, user):
     if action not in ('session', 'archive', 'export', 'recovery-context'):
         raise PilotError(404, '找不到插件接口。')
     row, thread = authorize_binding(handler, db, body, action in ('session','recovery-context'))
+    if action in ('archive','session') and not row['branch_id']:
+        raise PilotError(409,'此旧会话没有可靠的分支与阶段绑定，只能作为历史查看；请从当前工作台开启新讨论。')
     if action == 'recovery-context':
         if not row['predecessor'] or row['thread']:
             return {'recovery':False, 'project_id': row['project']}
@@ -511,12 +528,12 @@ def handle(handler, db, action, body, user):
     return receive(db, row, body)
 
 
-def discussions(db, project):
+def discussions(db, project, branch_id=None):
     conversations = {}
-    for row in db.execute('''SELECT e.thread,e.step,m.id,m.role,m.text,m.stamp FROM plugin_entries e
-        JOIN plugin_turns t ON e.key=t.entry JOIN plugin_messages m ON t.turn=m.turn
-        WHERE e.project=? ORDER BY m.stamp,t.turn,m.ordinal''', (project,)):
-        conversation = conversations.setdefault(row['thread'], {'thread_id': row['thread'], 'step': row['step'],
+    for row in db.execute('''SELECT e.thread,e.step,m.id,m.role,m.text,m.stamp,meta.branch_id,meta.stage_instance_id FROM plugin_entries e
+        JOIN plugin_entry_meta meta ON meta.entry=e.key JOIN plugin_turns t ON e.key=t.entry JOIN plugin_messages m ON t.turn=m.turn
+        WHERE e.project=? AND (? IS NULL OR meta.branch_id=?) ORDER BY m.stamp,t.turn,m.ordinal''', (project,branch_id,branch_id)):
+        conversation = conversations.setdefault(row['thread'], {'thread_id': row['thread'], 'step': row['step'], 'branch_id':row['branch_id'],'stage_instance_id':row['stage_instance_id'],
                                                                   'title': f'第 {row["step"]} 阶段讨论', 'messages': []})
         conversation['messages'].append({'id': row['id'], 'role': row['role'], 'text': row['text'], 'time': row['stamp']})
         conversation['updated'] = row['stamp']

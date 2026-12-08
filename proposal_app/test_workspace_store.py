@@ -36,7 +36,7 @@ class Workspaces(unittest.TestCase):
             chosen=store.select(card,str(root/'课程 资料'))
             project=Path(chosen['path'])
             self.assertEqual(project.name,'同学甲-开题项目')
-            self.assertEqual(project.parent,root/'课程 资料')
+            self.assertEqual(project.parent,(root/'课程 资料').resolve())
             self.assertEqual(store.internal('U1',card['id']),project/'.coach')
             (project/'我的笔记'/'观察.txt').write_text('我的观察','utf-8')
             self.assertEqual(WorkspaceStore(registry).select(card,str(project.parent)),chosen)

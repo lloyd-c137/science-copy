@@ -31,7 +31,7 @@ def add_account(database, username, name, role, password):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="添加开题活动的真实师生账号")
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--role", choices=("teacher", "student"), required=True)
+    parser.add_argument("--role", choices=("administrator", "teacher", "student"), required=True)
     parser.add_argument("--username", required=True)
     parser.add_argument("--name", required=True)
     args = parser.parse_args()

@@ -84,6 +84,6 @@ class Scenarios(unittest.TestCase):
         conf=json.loads((root/'.codex/hooks.json').read_text('utf-8'))
         parts=shlex.split(conf['hooks']['SessionStart'][0]['hooks'][0]['command'])
         self.assertEqual(parts[0],'/Applications/Python Tools/python3')
-        self.assertEqual(parts[-1],str(root/'.tanyue-coach/runtime/folder_hook.py'))
+        self.assertEqual(Path(parts[-1]),(root/'.tanyue-coach/runtime/folder_hook.py').resolve())
 
 if __name__=='__main__':unittest.main()
