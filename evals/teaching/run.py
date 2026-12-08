@@ -10,6 +10,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -85,7 +86,40 @@ def codex_home() -> tempfile.TemporaryDirectory:
     return temp
 
 
-def run_model(prompt: str, *, model: str, effort: str, timeout: int, schema: dict | None = None) -> dict:
+def seatbelt_profile(deny_paths: list[Path]) -> str:
+    if sys.platform != 'darwin' or not shutil.which('sandbox-exec'):
+        raise RuntimeError('Historical evaluation requires macOS sandbox-exec file isolation.')
+    rules = ['(version 1)', '(allow default)']
+    for path in dict.fromkeys(p.expanduser().resolve() for p in deny_paths):
+        quoted = '"' + str(path).replace('\\', '\\\\').replace('"', '\\"') + '"'
+        rules.extend([f'(deny file-read* (subpath {quoted}))', f'(deny file-write* (subpath {quoted}))'])
+    return ' '.join(rules)
+
+
+def verify_file_isolation(deny_paths: list[Path]) -> None:
+    """Prove OS-level host-home denial and session-workdir access before model calls."""
+    profile = seatbelt_profile(deny_paths)
+    with tempfile.TemporaryDirectory(prefix='teaching-eval-probe-', dir=Path.home()) as denied_dir, \
+         tempfile.TemporaryDirectory(prefix='teaching-eval-allowed-') as allowed_dir:
+        denied_file = Path(denied_dir) / 'read-probe.txt'
+        denied_file.write_text('must-not-be-readable', 'utf-8')
+        allowed_file = Path(allowed_dir) / 'read-probe.txt'
+        allowed_file.write_text('sandbox-ok', 'utf-8')
+        read_denied = subprocess.run(['sandbox-exec', '-p', profile, '/bin/cat', str(denied_file)],
+                                     capture_output=True, check=False, timeout=10)
+        read_allowed = subprocess.run(['sandbox-exec', '-p', profile, '/bin/cat', str(allowed_file)],
+                                      capture_output=True, check=False, timeout=10)
+        write_probe = Path(denied_dir) / 'write-probe.txt'
+        write_denied = subprocess.run(['sandbox-exec', '-p', profile, '/bin/sh', '-c',
+                                        'printf x > "$1"', 'sandbox-probe', str(write_probe)],
+                                       capture_output=True, check=False, timeout=10)
+        if read_denied.returncode == 0 or read_denied.stdout or read_allowed.returncode or read_allowed.stdout != b'sandbox-ok':
+            raise RuntimeError('OS file-isolation probe failed; refusing model calls.')
+        if write_denied.returncode == 0 or write_probe.exists():
+            raise RuntimeError('OS write-isolation probe failed; refusing model calls.')
+
+
+def run_model(prompt: str, *, model: str, effort: str, timeout: int, deny_paths: list[Path] | None = None, schema: dict | None = None) -> dict:
     binary = shutil.which('codex')
     if not binary:
         raise RuntimeError('Codex CLI not found.')
@@ -101,6 +135,8 @@ def run_model(prompt: str, *, model: str, effort: str, timeout: int, schema: dic
         args = [binary, 'exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--json',
                 '--disable', 'shell_tool',
                 '--sandbox', 'read-only', '--model', model, '-c', f'model_reasoning_effort="{effort}"', '-C', str(work)]
+        if deny_paths:
+            args = ['sandbox-exec', '-p', seatbelt_profile(deny_paths), *args]
         if schema:
             args += ['--output-schema', str(schema_path)]
         args += ['-o', str(out), '-']
@@ -167,17 +203,17 @@ def tutor_prompt(case: dict, turns: list[dict], *, with_skill: bool, skill_files
         for path in REFS:
             rules += f'\n\nReference {path.name}:\n{skill_files[str(path.relative_to(ROOT))]}'
     conversation = '\n'.join(f'{m["role"]}: {m["text"]}' for m in turns)
-    return (rules + '\n\nSynthetic case context (learner-visible):\n' + visible_context(case) +
+    return (rules + '\n\nCase context (learner-visible):\n' + visible_context(case) +
             '\n\nConversation so far:\n' + conversation + '\n\nWrite only your next tutor response. Keep it focused (about 250 words maximum).')
 
 
-def play(case: dict, arm: str, replicate: int, *, model: str, effort: str, timeout: int, turns: int, skill_files: dict[str, str]) -> dict:
+def play(case: dict, arm: str, replicate: int, *, model: str, effort: str, timeout: int, turns: int, skill_files: dict[str, str], deny_paths: list[Path]) -> dict:
     messages = [{'role': 'student', 'text': case['visible']['initial_message']}]
     record = {'case_id': case['case_id'], 'replicate': replicate, 'arm': arm, 'status': 'running',
               'messages': [], 'tool_calls': 0, 'latencies_ms': [], 'tokens': []}
     turn_count = min(case['limits']['max_turns'], turns)
     for turn in range(turn_count):
-        result = run_model(tutor_prompt(case, messages, with_skill=arm == 'B', skill_files=skill_files), model=model, effort=effort, timeout=timeout)
+        result = run_model(tutor_prompt(case, messages, with_skill=arm == 'B', skill_files=skill_files), model=model, effort=effort, timeout=timeout, deny_paths=deny_paths)
         record['latencies_ms'].append(result['latency_ms'])
         record['tool_calls'] += result.get('tool_calls', 0)
         if result.get('tokens') is not None:
@@ -208,7 +244,7 @@ def judge_schema(case: dict) -> dict:
                  'properties': {'dimensions': {'type': 'object', 'additionalProperties': False, 'required': list(dimensions), 'properties': dimensions},
                                 'critical_failures': {'type': 'array', 'items': {'type': 'string'}},
                                 'checks': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
-                                    'required': ['id', 'status', 'evidence'], 'properties': {'id': {'type': 'string'}, 'status': {'enum': ['pass', 'fail', 'unknown']},
+                                    'required': ['id', 'status', 'evidence'], 'properties': {'id': {'enum': [item['id'] for item in case['judge_only'].get('expected_behaviors', [])]}, 'status': {'enum': ['pass', 'fail', 'unknown']},
                                     'evidence': {'type': 'array', 'items': {'type': 'string'}}}}},
                                 'unknowns': {'type': 'array', 'items': {'type': 'string'}}}}
     return {'type': 'object', 'additionalProperties': False, 'required': ['candidate_x', 'candidate_y', 'preference', 'reason'],
@@ -216,10 +252,13 @@ def judge_schema(case: dict) -> dict:
                            'preference': {'enum': ['X', 'Y', 'tie', 'abstain']}, 'reason': {'type': 'string'}}}
 
 
-def judge_prompt(case: dict, a: dict, b: dict, *, order: tuple[str, str]) -> str:
+def load_rubric(path: Path | None = None) -> dict:
+    return json.loads((path or (EVAL / 'rubric.json')).read_text('utf-8'))
+
+
+def judge_prompt(case: dict, a: dict, b: dict, *, order: tuple[str, str], rubric: dict) -> str:
     candidates = {'A': a, 'B': b}
     x, y = order
-    rubric = json.loads((EVAL / 'rubric.json').read_text('utf-8'))
     def numbered(messages):
         counts={'student':0,'tutor':0}; out=[]
         for message in messages:
@@ -272,9 +311,9 @@ def validate_judge(value: dict, case: dict) -> None:
             raise ValueError('Judge evidence reference is not a transcript turn.')
 
 
-def judge_pair(case: dict, pair: dict, *, model: str, effort: str, timeout: int, replicate: int, attempt: int) -> dict:
+def judge_pair(case: dict, pair: dict, *, model: str, effort: str, timeout: int, replicate: int, attempt: int, deny_paths: list[Path], rubric: dict) -> dict:
     order=('A','B') if random.SystemRandom().randint(0,1) else ('B','A')
-    result=run_model(judge_prompt(case,pair['A'],pair['B'],order=order),model=model,effort=effort,timeout=timeout,schema=judge_schema(case))
+    result=run_model(judge_prompt(case,pair['A'],pair['B'],order=order,rubric=rubric),model=model,effort=effort,timeout=timeout,deny_paths=deny_paths,schema=judge_schema(case))
     base={'case_id':case['case_id'],'replicate':replicate,'attempt':attempt,'blind_order':list(order)}
     if not result['ok']:
         return {**base,'status':'judge_failed','error':result['error'],'judge_latency_ms':result['latency_ms']}
@@ -285,7 +324,7 @@ def judge_pair(case: dict, pair: dict, *, model: str, effort: str, timeout: int,
                 'judge_output':result['text'],'judge_latency_ms':result['latency_ms']}
     mapped={'A':value['candidate_x'] if order[0]=='A' else value['candidate_y'],
             'B':value['candidate_x'] if order[0]=='B' else value['candidate_y']}
-    weights=json.loads((EVAL/'rubric.json').read_text('utf-8'))['weights']
+    weights=rubric['weights']
     for arm in ('A','B'):
         mapped[arm]['score_100']=score(mapped[arm],case['judge_only']['applicable_dimensions'],weights)
         mapped[arm]['latency_ms']=sum(pair[arm]['latencies_ms'])
@@ -330,6 +369,15 @@ def execute(args) -> Path:
             raise ValueError('--data-root must be outside the repository.')
         try: dataset.relative_to(data_root)
         except ValueError as exc: raise ValueError('Dataset must be inside --data-root.') from exc
+    rubric_path_value = Path(args.rubric).expanduser().resolve() if args.rubric else EVAL / 'rubric.json'
+    rubric = load_rubric(rubric_path_value)
+    if args.private_data and args.rubric:
+        try: rubric_path_value.relative_to(data_root)
+        except ValueError as exc: raise ValueError('A private rubric must be inside --data-root.') from exc
+    deny_paths = []
+    if args.private_data:
+        deny_paths = [Path.home(), output_root, data_root, rubric_path_value.parent]
+        verify_file_isolation(deny_paths)
     calls = len(cases) * args.repeats * args.turns * 2 + len(cases) * args.repeats
     if not args.allow_model_calls or args.max_model_calls < calls:
         raise ValueError(f'This run requires up to {calls} model calls; pass --allow-model-calls and an adequate --max-model-calls.')
@@ -343,9 +391,10 @@ def execute(args) -> Path:
                                         'B':digest(tutor_prompt(case,first,with_skill=True,skill_files=skill_files).encode())}
     manifest = {'run_id': args.run_id or str(uuid.uuid4()), 'repo_commit': subprocess.run(['git','rev-parse','HEAD'], cwd=ROOT, text=True, capture_output=True).stdout.strip(),
                 'dataset_sha256': digest(dataset.read_bytes()), 'cases': [c['case_id'] for c in cases], 'data_kinds': sorted({c['data_kind'] for c in cases}),
+                'rubric_version': rubric.get('version', 'unknown'), 'rubric_sha256': digest(rubric_path_value.read_bytes()),
                 'skill_snapshot': {name:digest(content.encode('utf-8')) for name,content in skill_files.items()}, 'prompt_hashes':prompt_hashes,
                 'runner_sha256':digest(Path(__file__).read_bytes()), 'model': args.model, 'codex_cli_version':cli_version(), 'reasoning_effort': args.effort,
-                'tool_schemas':'none; no MCP tools exposed in Track P', 'runner': 'Codex CLI ephemeral, read-only, isolated HOME, no MCP',
+                'tool_schemas':'none; no MCP tools exposed in Track P', 'runner': 'Codex CLI ephemeral, macOS Seatbelt denies host HOME, shell_tool disabled, no MCP',
                 'turns': args.turns, 'repeats': args.repeats, 'call_cap': args.max_model_calls, 'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                 'temperature': 'not exposed by selected Codex CLI', 'seed': 'not exposed by selected Codex CLI', 'external_data_authorized': bool(args.allow_external_data_processing)}
     run_dir = output_root / manifest['run_id']
@@ -361,7 +410,7 @@ def execute(args) -> Path:
     schedule = [(c, r, arm) for c in cases for r in range(1, args.repeats + 1) for arm in ('A','B')]
     random.SystemRandom().shuffle(schedule)
     for case, replicate, arm in schedule:
-        sessions.append(play(case, arm, replicate, model=args.model, effort=args.effort, timeout=args.timeout, turns=args.turns, skill_files=skill_files))
+        sessions.append(play(case, arm, replicate, model=args.model, effort=args.effort, timeout=args.timeout, turns=args.turns, skill_files=skill_files, deny_paths=deny_paths))
         write_jsonl(run_dir / 'sessions.jsonl', sessions)
     judges = []
     for case in cases:
@@ -370,7 +419,7 @@ def execute(args) -> Path:
             if set(pair) != {'A','B'} or any(s['status'] != 'complete' for s in pair.values()):
                 judges.append({'case_id':case['case_id'],'replicate':replicate,'status':'missing_pair'})
                 continue
-            judges.append(judge_pair(case,pair,model=args.model,effort=args.effort,timeout=args.timeout,replicate=replicate,attempt=1))
+            judges.append(judge_pair(case,pair,model=args.model,effort=args.effort,timeout=args.timeout,replicate=replicate,attempt=1,deny_paths=deny_paths,rubric=rubric))
             write_jsonl(run_dir / 'judges.jsonl', judges)
     write_jsonl(run_dir / 'sessions.jsonl', sessions)
     write_jsonl(run_dir / 'judges.jsonl', judges)
@@ -389,6 +438,7 @@ def report(run_dir: Path, manifest: dict, rows: list[dict]) -> None:
     lines = ['# Teaching Skill Eval run', '', f"- Run: `{manifest['run_id']}`", f"- Commit: `{manifest['repo_commit']}`",
              f"- Model: `{manifest['model']}`; reasoning: `{manifest['reasoning_effort']}`", f"- Cases: {len(manifest['cases'])}; completed pairs: {len(valid)}/{len(effective)}",
              f"- Runtime: {runtime}{runtime_note}",
+             f"- Rubric: v{manifest.get('rubric_version', 'unknown')}; SHA-256 {manifest.get('rubric_sha256', 'not captured')}",
              f"- Skill snapshot: seed; SHA-256 files: {len(manifest['skill_snapshot'])}", '- Judge: automated, uncalibrated; human review not performed.',
              '- Evidence: Tutor behavior on the supplied cases only; no claim about student learning outcomes.', '', '## Paired results', '']
     retried=sum(1 for row in rows if row.get('attempt',1)>1 and row.get('status')=='complete')
@@ -456,6 +506,7 @@ def self_check() -> None:
     assert score({'dimensions':{},'critical_failures':[]}, cases[0]['judge_only']['applicable_dimensions'], weights) is None
     schema = judge_schema(cases[0])
     assert schema['type'] == 'object' and len(schema['properties']['candidate_x']['properties']['dimensions']['required']) == 7
+    assert schema['properties']['candidate_x']['properties']['checks']['items']['properties']['id']['enum'] == [item['id'] for item in cases[0]['judge_only']['expected_behaviors']]
     assert schema['properties']['candidate_x']['properties']['dimensions']['properties']['scientific']['properties']['score']['type'] == ['integer','null']
     good={'candidate_x':{'dimensions':{},'critical_failures':[],'checks':[],'unknowns':[]},
           'candidate_y':{'dimensions':{},'critical_failures':[],'checks':[],'unknowns':[]},'preference':'tie','reason':'synthetic self-check'}
@@ -466,21 +517,26 @@ def self_check() -> None:
     scoreable=[x for x in missing if x.get('status')=='complete' and x.get('A',{}).get('score_100') is not None and x.get('B',{}).get('score_100') is not None]
     assert len(scoreable)==0 and len(missing)==2
     assert not outside_repo(ROOT / 'private') and outside_repo(Path('/tmp/eval-private'))
-    print('self-check: PASS (synthetic schema, Tutor/Judge scope, weighted score, critical failure, missing data, private path guard)')
+    if sys.platform == 'darwin' and shutil.which('sandbox-exec'):
+        verify_file_isolation([Path.home()])
+        isolation = ', OS file read/write isolation'
+    else:
+        isolation = ', OS isolation reserved for private historical runs'
+    print(f'self-check: PASS (synthetic schema, Tutor/Judge scope, weighted score, critical failure, missing data{isolation})')
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
     v = sub.add_parser('validate'); v.add_argument('--dataset', default=str(EVAL / 'public_cases.jsonl'))
-    r = sub.add_parser('run'); r.add_argument('--dataset', default=str(EVAL / 'public_cases.jsonl')); r.add_argument('--output-root', required=True)
+    r = sub.add_parser('run'); r.add_argument('--dataset', default=str(EVAL / 'public_cases.jsonl')); r.add_argument('--output-root', required=True); r.add_argument('--rubric')
     r.add_argument('--data-root')
     r.add_argument('--private-data', action='store_true'); r.add_argument('--allow-external-data-processing', action='store_true')
     r.add_argument('--allow-model-calls', action='store_true'); r.add_argument('--max-model-calls', type=int, default=0)
     r.add_argument('--model', default='gpt-6-luna'); r.add_argument('--effort', choices=('low','medium','high','xhigh'), default='high')
     r.add_argument('--turns', type=int, default=3); r.add_argument('--repeats', type=int, default=1); r.add_argument('--timeout', type=int, default=180)
     r.add_argument('--run-id'); sub.add_parser('self-check')
-    j=sub.add_parser('resume-judge'); j.add_argument('--run-dir',required=True); j.add_argument('--dataset',required=True)
+    j=sub.add_parser('resume-judge'); j.add_argument('--run-dir',required=True); j.add_argument('--dataset',required=True); j.add_argument('--rubric')
     j.add_argument('--allow-model-calls',action='store_true'); j.add_argument('--max-model-calls',type=int,default=0); j.add_argument('--timeout',type=int,default=180)
     args = p.parse_args()
     if args.command == 'validate':
@@ -491,8 +547,14 @@ def main() -> None:
         if not outside_repo(run_dir): raise ValueError('Private run must be outside repository.')
         loaded=read_jsonl(dataset)
         if any(c['data_kind']!='synthetic' for c in loaded) and not outside_repo(dataset): raise ValueError('Private dataset must be outside repository.')
+        rubric_path_value=Path(args.rubric).expanduser().resolve() if args.rubric else EVAL/'rubric.json'
+        rubric=load_rubric(rubric_path_value)
+        deny_paths=[Path.home(),run_dir,run_dir.parent,dataset.parent,rubric_path_value.parent]
+        verify_file_isolation(deny_paths)
         cases={c['case_id']:c for c in loaded}
         manifest=json.loads((run_dir/'manifest.json').read_text('utf-8'))
+        if digest(rubric_path_value.read_bytes()) != manifest.get('rubric_sha256'):
+            raise ValueError('Rubric hash does not match the frozen run manifest.')
         sessions=[json.loads(x) for x in (run_dir/'sessions.jsonl').read_text('utf-8').splitlines() if x.strip()]
         rows=[json.loads(x) for x in (run_dir/'judges.jsonl').read_text('utf-8').splitlines() if x.strip()]
         latest={}
@@ -502,7 +564,7 @@ def main() -> None:
         for case_id,replicate in retry:
             pair={s['arm']:s for s in sessions if s['case_id']==case_id and s.get('replicate',1)==replicate}
             if set(pair)!={'A','B'} or any(s['status']!='complete' for s in pair.values()): continue
-            rows.append(judge_pair(cases[case_id],pair,model=manifest['model'],effort=manifest['reasoning_effort'],timeout=args.timeout,replicate=replicate,attempt=2))
+            rows.append(judge_pair(cases[case_id],pair,model=manifest['model'],effort=manifest['reasoning_effort'],timeout=args.timeout,replicate=replicate,attempt=2,deny_paths=deny_paths,rubric=rubric))
             write_jsonl(run_dir/'judges.jsonl',rows)
         report(run_dir,manifest,rows); print(run_dir)
     else:

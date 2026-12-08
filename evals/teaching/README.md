@@ -14,22 +14,25 @@ python3 -m evals.teaching.run run \
   --allow-model-calls --max-model-calls 14 --model gpt-6-luna
 ```
 
+For a separately versioned case/rubric set, pass `--dataset` and `--rubric` together. The runner records the rubric version and hash, and Judge retries require the exact same rubric hash.
+
 If a Judge returns invalid JSON or fails transiently, keep the failed attempt and retry it once without rerunning Tutor sessions:
 
 ```sh
 python3 -m evals.teaching.run resume-judge \
   --run-dir "/private/path/teaching-eval/runs/<run-id>" \
   --dataset evals/teaching/public_cases.jsonl \
+  --rubric "/private/path/teaching-eval/rubric-v1.1.json" \
   --allow-model-calls --max-model-calls 1
 ```
 
-The runner refuses output paths inside the repository, sets private directory permissions, uses fresh ephemeral Codex sessions in empty working directories, disables user config/MCP discovery and the Codex shell tool, exposes only the current case turn to the Tutor, and never copies judge-only fields or other runs into Tutor workspaces. Group A gets the shared neutral tutor instruction; Group B additionally receives the frozen Teaching Skill and references. They share model, reasoning effort, case evidence, turn budget, and runner settings. These controls limit Tutor access to local files; the earlier smoke run itself used the default shell-tool feature setting but recorded zero Codex tool calls and received only synthetic case material. Tool calls are zero in these synthetic pedagogy fixtures, so this is Track P only, not an integration or tool-compatibility test.
+The runner refuses output paths inside the repository, sets private directory permissions, uses fresh ephemeral Codex sessions in empty working directories, disables user config/MCP discovery and the Codex shell tool, exposes only the current case turn to the Tutor, and never copies judge-only fields or other runs into Tutor workspaces. Private historical runs additionally require macOS OS Seatbelt isolation, which denies reads and writes to the host home directory and selected dataset/output roots; a read/write probe must pass before model calls, and historical runs fail closed on unsupported platforms. Synthetic runs retain the standard Codex read-only sandbox and can run on other platforms. The earlier synthetic smoke run predates OS-level hardening; it recorded zero Codex tool calls and received only synthetic case material, but its read-only sandbox alone did not prove host-file isolation. Tool calls are zero in these synthetic pedagogy fixtures, so this is Track P only, not an integration or tool-compatibility test.
 
 The Judge is a separate real Codex call. It sees one case at a time, anonymized and randomized candidate order, the case-specific anchors, and the rubric, but not the Skill text or A/B mapping. Its JSON is validated; weighted totals are computed by code. Failures and missing pairs are retained and excluded from pair deltas rather than filled with mock data. Raw transcripts and reports stay in the private output root.
 
 ## Private historical cases
 
-Keep originals, source maps, private cases, transcripts, holdouts, and reports outside Git, in an access-controlled local directory. Do not pass raw source files or future/judge-only information to a Tutor. Only run private cases after authorization and source provenance have been verified. Use a private dataset root and explicitly opt in:
+Keep originals, source maps, private cases, transcripts, holdouts, and reports outside Git, in an access-controlled local directory. Do not pass raw source files or future/judge-only information to a Tutor. Only run private cases after authorization and source provenance have been verified. Private model runs require macOS Seatbelt isolation (the runner verifies it) and a private data root; the Tutor receives only the learner-visible case slice. Use a private dataset root and explicitly opt in:
 
 ```sh
 python3 -m evals.teaching.run run \
