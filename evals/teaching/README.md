@@ -51,3 +51,19 @@ The private-case schema matches the public case schema. Keep `judge_only` out of
 ## Engineering check
 
 `python3 -m evals.teaching.run self-check` exercises schema validation, scope separation, scoring, Judge JSON validation, failure/missing-pair handling, and report arithmetic without making model calls. It is not a Teaching Skill Eval.
+
+## Workflow adherence pilot
+
+`workflow-contract-v1.md` records the current evidence-bound Step contract and explicit `SPEC_GAP`s. `workflow_cases_v1.jsonl` contains twelve wholly synthetic scenarios. In cases labelled `shared_step_contract`, both arms receive the same explicit Stage/Step contract, so the comparison tests whether the Skill constrains execution once the workflow is known. In the other cases, Arm A receives only visible dynamic Stage state/requirements and Arm B receives the full Seed Skill; these cases probe the Skill's process knowledge contribution. Neither condition can establish actual server state: the runner has no MCP tools. The supplementary eight-dimension score remains secondary; workflow checks and per-session `PASS`/`FAIL`/`UNKNOWN` verdicts are primary.
+
+Run the synthetic workflow pilot outside the repository:
+
+```sh
+python3 -m evals.teaching.run validate --dataset evals/teaching/workflow_cases_v1.jsonl
+python3 -m evals.teaching.run run \
+  --dataset evals/teaching/workflow_cases_v1.jsonl \
+  --output-root "$HOME/Library/Application Support/science-copy/teaching-workflow-eval/runs" \
+  --allow-model-calls --max-model-calls 100 --turns 5 --repeats 1 --model gpt-6-luna
+```
+
+The runner computes the case-specific model-call bound, retains metric denominators/unknowns, and reports per-case/per-arm workflow verdicts. Offline real Codex runs do not count as native MCP integration or actual platform-state verification. Do not publish raw transcripts that could contain identifying information.
