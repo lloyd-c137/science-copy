@@ -1,0 +1,4 @@
+comparison,path,bytes,sha256,result
+Exact Original Baseline at b22,skills/research-proposal-coach/SKILL.md,10638,9d0833f76d3cddf11f0b3bc1d066af6b7253f882b8512354e717d5a5477cd40c,Original full Teaching Skill
+Current Seed at Eval baseline,skills/teaching-seeds/research-proposal-coach/SKILL.md,10638,9d0833f76d3cddf11f0b3bc1d066af6b7253f882b8512354e717d5a5477cd40c,Byte-identical to Original
+Current Agent-facing Bootstrap,skills/research-proposal-coach/SKILL.md,1554,43f8f108a4e653b5b746c15bab0afee12ad7b92126a21e35f58c6f0474fc6e80,Connection/tool guidance; not full Teaching Skill

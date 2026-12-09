@@ -1,0 +1,11 @@
+evaluation,rubric,arm,mean_score,n_basis,comparability_note
+Synthetic pilot,v1.0,A,86.81,2 cases,Do not compare with other rubric/case sets
+Synthetic pilot,v1.0,B full Seed,97.92,2 cases,Do not compare with other rubric/case sets
+Historical replay,v1.1,A no Skill,94.93,20 paired sessions,Exploratory; same-model Judge; not teacher calibrated
+Historical replay,v1.1,B full Seed,94.79,20 paired sessions,Exploratory; same-model Judge; not teacher calibrated
+Historical subset rerating,v1.2,A,82.92,n=10 ratings,Non-balanced selected slices; descriptive only
+Historical subset rerating,v1.2,B full Seed,81.84,n=14 ratings,Non-balanced selected slices; descriptive only
+Historical subset rerating,v1.2,C minimal,82.84,n=14 ratings,Non-balanced selected slices; descriptive only
+Historical subset rerating,v1.2,D context-aware,83.47,n=10 ratings,Non-balanced selected slices; descriptive only
+Candidate E targeted,workflow hard-gate + supplement,A no Skill,67.0,6 paired synthetic cases,Supplementary quality score; workflow verdict is primary
+Candidate E targeted,workflow hard-gate + supplement,E Candidate,93.9,6 paired synthetic cases,Supplementary quality score; W14 SPEC_GAP; Judge uncalibrated

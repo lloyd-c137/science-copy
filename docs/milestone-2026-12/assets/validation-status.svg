@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1000" height="540" viewBox="0 0 1000 540">
+<title id="title">能力验收状态：实现与实际验收分开</title>
+<desc id="desc">Implemented code is not automatically native client verified; isolate test and real production acceptance are distinct.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="45" y="48" font-family="Arial,sans-serif" font-size="25" font-weight="700" fill="#18324b">能力验收状态：实现与实际验收分开</text>
+<rect x="50" y="110" width="280" height="290" rx="14" fill="#f8fafc" stroke="#e7edf2"/>
+<rect x="50" y="110" width="280" height="54" rx="12" fill="#1b9e77" stroke="none"/>
+<text x="190" y="145" font-family="Arial,sans-serif" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">已在隔离测试验证</text>
+<circle cx="78" cy="205" r="5" fill="#1b9e77"/>
+<text x="95" y="210" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">教师审批角色/范围</text>
+<circle cx="78" cy="260" r="5" fill="#1b9e77"/>
+<text x="95" y="265" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">Branch 与 Worksheet 作用域</text>
+<circle cx="78" cy="315" r="5" fill="#1b9e77"/>
+<text x="95" y="320" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">增量迁移与版本记录</text>
+<rect x="360" y="110" width="280" height="290" rx="14" fill="#f8fafc" stroke="#e7edf2"/>
+<rect x="360" y="110" width="280" height="54" rx="12" fill="#d98b18" stroke="none"/>
+<text x="500" y="145" font-family="Arial,sans-serif" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">代码实现 / 部分验证</text>
+<circle cx="388" cy="205" r="5" fill="#d98b18"/>
+<text x="405" y="210" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">动态 Stage / Skill Registry</text>
+<circle cx="388" cy="260" r="5" fill="#d98b18"/>
+<text x="405" y="265" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">OAuth / Agent Identity</text>
+<circle cx="388" cy="315" r="5" fill="#d98b18"/>
+<text x="405" y="320" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">Remote MCP / 官方入口</text>
+<rect x="670" y="110" width="280" height="290" rx="14" fill="#f8fafc" stroke="#e7edf2"/>
+<rect x="670" y="110" width="280" height="54" rx="12" fill="#bd4b4b" stroke="none"/>
+<text x="810" y="145" font-family="Arial,sans-serif" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">未通过真实客户端验收</text>
+<circle cx="698" cy="205" r="5" fill="#bd4b4b"/>
+<text x="715" y="210" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">Codex OAuth→Token→MCP</text>
+<circle cx="698" cy="260" r="5" fill="#bd4b4b"/>
+<text x="715" y="265" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">Codex Hook 持续同步</text>
+<circle cx="698" cy="315" r="5" fill="#bd4b4b"/>
+<text x="715" y="320" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#18324b" text-anchor="start">生产部署 / 学习效果</text>
+<text x="50" y="455" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#708090" text-anchor="start">完整状态和证据见 validation-matrix.csv / validation-matrix.md。</text>
+<text x="50" y="490" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#bd4b4b" text-anchor="start">本阶段未启动 OAuth、真实 Hook 或生产服务。</text>
+</svg>

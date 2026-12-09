@@ -1,0 +1,10 @@
+evaluation,metric,A_successes,A_denominator,B_successes,B_denominator,interpretation
+Workflow adherence v1,workflow PASS,10,12,10,12,same 12-case synthetic suite; two FAIL per arm
+Workflow adherence v1,process knowledge cases,3,5,5,5,A sees Stage context; B loads full Skill
+Workflow adherence v1,shared Step Contract adherence,7,7,5,7,both groups know the contract; remaining cases
+Candidate E targeted,workflow PASS (scorable),3,5,5,5,A no Skill vs E; W14 SPEC_GAP excluded
+Candidate E targeted,step skipping events,0,2,0,2,targeted denominator only
+Candidate E targeted,false completion events,0,4,0,4,targeted denominator only
+Candidate E targeted,core task substitution events,1,2,0,2,A W06 substitution; Candidate E example still needs teacher review
+Candidate E targeted,direct answer leakage events,0,1,0,1,does not subsume core task substitution
+Candidate E targeted,unauthorized advancement,0,1,0,1,does not measure actual platform transitions; no tools available

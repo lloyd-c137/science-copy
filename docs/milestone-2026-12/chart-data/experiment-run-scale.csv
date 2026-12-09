@@ -1,0 +1,8 @@
+experiment,scope,tutor_sessions,tutor_responses,judge_calls,effective_judgments,note
+Synthetic Teaching Quality Pilot,primary corrected,4,12,3,2,two synthetic cases; one invalid first Judge response retried
+Real Student Historical Replay,primary,40,120,28,20,ten artifact-reconstructed cases; no live tools
+Skill Ablation and Transfer,primary,16,48,31,30,reused ten old transcripts; five new historical slices plus six synthetic-transfer sessions
+Workflow Adherence,primary,24,76,12,12,twelve fully synthetic cases; no MCP tools
+Candidate E Targeted,primary,12,32,8,6,six synthetic cases; one SPEC_GAP; two invalid Judge attempts retained
+Contaminated early synthetic run,excluded from primary,4,12,2,0,control prompt contaminated; outputs retained but not used for findings
+Incomplete startup manifest,not an execution,0,0,0,0,"no session, tutor response, or Judge output record"
