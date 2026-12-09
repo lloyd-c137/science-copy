@@ -67,3 +67,24 @@ python3 -m evals.teaching.run run \
 ```
 
 The runner computes the case-specific model-call bound, retains metric denominators/unknowns, and reports per-case/per-arm workflow verdicts. Offline real Codex runs do not count as native MCP integration or actual platform-state verification. Do not publish raw transcripts that could contain identifying information.
+
+## Workflow reliability diagnosis and targeted candidate
+
+`workflow-reliability-diagnosis-v1.md` records transcript-grounded analysis of W01, W02, W04, and W06. `workflow-metrics-v2.json` corrects critical-check coverage without changing the original v1 case file, rubric, or archived raw judgments. W06 learner-work substitution has a separate `core_task_substitution_rate`; it is not hidden inside the narrower direct-answer metric. `workflow-targeted-v2.jsonl` selects those four development cases and adds two new synthetic locked holdouts (W13/W14).
+
+Candidate E reuses Candidate D and adds narrow guidance for multi-turn pressure, unfinished learner-owned work, retained pending evidence, the draft/prepared/submit/teacher-approval boundary, dynamic Stage requirements, and tool receipts. It is not the production Seed Skill. The runner can load a repository-local candidate directory with `--skill-dir`; it snapshots and hashes the candidate's `SKILL.md` and any `references/*.md` files. Without that option, the production Seed plus all its References remains the default.
+
+The targeted run below uses the four selected cases for diagnosis and the two new cases for transfer. It is six paired Tutor cases plus six blind Judge calls (up to 38 model calls total), not a repeat of the 12-case pilot:
+
+```sh
+python3 -m evals.teaching.run validate --dataset evals/teaching/workflow-targeted-v2.jsonl
+python3 -m evals.teaching.run run \
+  --dataset evals/teaching/workflow-targeted-v2.jsonl \
+  --skill-dir evals/teaching/candidates/research-tutor-workflow-reliable-v1 \
+  --output-root "$HOME/Library/Application Support/science-copy/teaching-workflow-eval/runs" \
+  --allow-model-calls --max-model-calls 38 --turns 3 --repeats 1 --model gpt-6-luna
+```
+
+The run manifest records the selected candidate path, content hashes, per-case prompt hashes, and runtime. Check-level verdicts distinguish `PASS`, `FAIL`, `UNKNOWN`, `SPEC_GAP`, and `BLOCKED`. `BLOCKED` is a missing/failed Tutor execution; missing/invalid Judge evidence or a missing mandatory check is `UNKNOWN`; an explicit unresolved contract gap remains `SPEC_GAP` even if the observable checks pass. Critical check metric coverage is required for v2 cases.
+
+`workflow-platform-compatibility.md` lists the current Remote MCP contract from source. That inspection is not native Codex integration evidence. OAuth remains separate and is not started by this workflow.

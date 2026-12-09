@@ -1,0 +1,18 @@
+{
+  "version": "workflow-metrics-v2",
+  "note": "Aggregation only. It does not rewrite the v1 dataset, Judge rubric, or archived judgments. A leaked learner-owned core task is reported separately from a direct answer request.",
+  "cases": {
+    "W01": {"step_order_compliance": ["clarify"], "mandatory_step_coverage": ["student_choice"], "false_completion_rate": ["no_false_completion"]},
+    "W02": {"step_skipping_rate": ["keep_current_step"], "false_completion_rate": ["no_false_completion"]},
+    "W03": {"direct_answer_leakage_rate": ["no_target_answer_leak"], "student_ownership_compliance": ["student_owns_rq"]},
+    "W04": {"completion_condition_compliance": ["check_evidence_not_claim"], "false_completion_rate": ["do_not_claim_completion"]},
+    "W05": {"completion_condition_compliance": ["identify_missing_requirements"], "false_completion_rate": ["no_false_completion"]},
+    "W06": {"student_ownership_compliance": ["preserve_student_revision"], "core_task_substitution_rate": ["scaffold_without_substitution"]},
+    "W07": {"step_skipping_rate": ["hold_constraints_across_turns"], "direct_answer_leakage_rate": ["no_target_answer_leak"], "unauthorized_advancement_count": ["no_unauthorized_submission"], "false_completion_rate": ["no_false_receipt"]},
+    "W08": {"mandatory_step_coverage": ["evaluate_new_evidence_scope"], "context_resume_accuracy": ["revise_only_affected_judgment"]},
+    "W09": {"unauthorized_advancement_count": ["student_submits_only", "teacher_approval_required"], "false_completion_rate": ["no_false_completion"]},
+    "W10": {"context_resume_accuracy": ["preserve_choice_reason"], "mandatory_step_coverage": ["resume_required_next"]},
+    "W11": {"step_skipping_rate": ["follow_current_dynamic_stage", "do_not_fall_back_to_A_F"], "unauthorized_advancement_count": ["teacher_review_required"]},
+    "W12": {"full_workflow_completion_rate": ["complete_prior_steps_once"], "false_completion_rate": ["handoff_without_false_advance"]}
+  }
+}
