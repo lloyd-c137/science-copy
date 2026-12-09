@@ -1,0 +1,13 @@
+capability,status,evidence_boundary
+Dynamic Stage,Implemented; partially verified,isolated tests; no structured completion predicates
+Teacher approval,Verified in isolated tests,not production UI acceptance
+Branch isolation,Verified in isolated tests,not production data acceptance
+Worksheet schema/version,Verified in isolated tests,no Native Codex writes
+Skill Registry,Implemented; partially verified,no Native Agent discovery
+Database migration,Verified in tests,no production database touched
+OAuth/Agent Identity,Implemented; partially verified,callback/token/client persistence not complete
+Remote MCP Native Codex,Not verified,no actual Agent Status/tool discovery this round
+Conversation Hook,Not verified with real client,synthetic/tests only
+Teaching workflow,Exploratory,synthetic scripted conversations; uncalibrated Judge
+Dynamic Step completion semantics,Not implemented generically,teacher decisions required
+Production deployment,Not tested,out of scope

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1000" height="540" viewBox="0 0 1000 540">
+<title id="title">从本地 Plugin 到 Remote MCP</title>
+<desc id="desc">Original: local Codex plugin, folder, fixed A-F handoff. Current: native agent identity, Remote MCP, dynamic stage and human review.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#708090"/></marker></defs>
+<text x="45" y="48" font-family="Arial,sans-serif" font-size="25" font-weight="700" fill="#18324b">从本地 Plugin 到 Remote MCP</text>
+<rect x="50" y="85" width="430" height="360" rx="14" fill="#f7f9fb" stroke="#e7edf2"/>
+<text x="265" y="120" font-family="Arial,sans-serif" font-size="18" font-weight="700" fill="#3676c5" text-anchor="middle">原版：本地连接与固定活动</text>
+<rect x="520" y="85" width="430" height="360" rx="14" fill="#f7f9fb" stroke="#e7edf2"/>
+<text x="735" y="120" font-family="Arial,sans-serif" font-size="18" font-weight="700" fill="#1b9e77" text-anchor="middle">当前：远程 Agent 与动态平台状态</text>
+<rect x="100" y="111" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="265" y="139" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Codex + Local Plugin</text>
+<rect x="100" y="181" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="265" y="209" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Project folder / stage binding</text>
+<rect x="100" y="251" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="265" y="279" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Fixed A–F Skill + references</text>
+<rect x="100" y="321" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="265" y="349" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Draft handoff → student website</text>
+<rect x="570" y="111" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="735" y="139" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Agent Identity + OAuth / PKCE</text>
+<rect x="570" y="181" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="735" y="209" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Remote MCP → Research Session</text>
+<rect x="570" y="251" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="735" y="279" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Dynamic Stage + Skill Registry</text>
+<rect x="570" y="321" width="330" height="44" rx="8" fill="#ffffff" stroke="#e7edf2"/>
+<text x="735" y="349" font-family="Arial,sans-serif" font-size="15" font-weight="600" fill="#18324b" text-anchor="middle">Student request → teacher review</text>
+<path d="M265 172 L265 182" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M265 242 L265 252" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M265 312 L265 322" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M735 172 L735 182" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M735 242 L735 252" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M735 312 L735 322" stroke="#708090" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="50" y="485" font-family="Arial,sans-serif" font-size="14" font-weight="600" fill="#bd4b4b" text-anchor="start">当前内容边界：原始与当前完整 Seed 教学文本相同；完成门槛由固定规则转为动态文本后仍有 SPEC_GAP。</text>
+<text x="50" y="515" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#708090" text-anchor="start">Remote MCP / OAuth 已实现且有隔离测试；真实 Codex OAuth/MCP/Hook 本阶段未验收。</text>
+</svg>

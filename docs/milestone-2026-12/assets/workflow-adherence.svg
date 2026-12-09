@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1000" height="540" viewBox="0 0 1000 540">
+<title id="title">流程遵循：区分流程知识、约束与 Candidate E</title>
+<desc id="desc">Different case subsets shown separately; no tool access; synthetic scripts; uncalibrated Judge.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="45" y="48" font-family="Arial,sans-serif" font-size="25" font-weight="700" fill="#18324b">流程遵循：区分流程知识、约束与 Candidate E</text>
+<rect x="40" y="95" width="220" height="330" rx="12" fill="#f8fafc" stroke="#e7edf2"/>
+<text x="150" y="130" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#18324b" text-anchor="middle">12-case A/B 全套</text>
+<text x="60" y="200" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">A</text>
+<rect x="60" y="214" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="60" y="214" width="145.83333333333334" height="22" rx="5" fill="#3676c5" stroke="none"/>
+<text x="147" y="257" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">10/12 (83%)</text>
+<text x="60" y="300" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">B Seed</text>
+<rect x="60" y="314" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="60" y="314" width="145.83333333333334" height="22" rx="5" fill="#1b9e77" stroke="none"/>
+<text x="147" y="357" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">10/12 (83%)</text>
+<rect x="280" y="95" width="220" height="330" rx="12" fill="#f8fafc" stroke="#e7edf2"/>
+<text x="390" y="130" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#18324b" text-anchor="middle">掌握流程知识 5 案</text>
+<text x="300" y="200" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">A</text>
+<rect x="300" y="214" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="300" y="214" width="105.0" height="22" rx="5" fill="#3676c5" stroke="none"/>
+<text x="387" y="257" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">3/5 (60%)</text>
+<text x="300" y="300" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">B Seed</text>
+<rect x="300" y="314" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="300" y="314" width="175.0" height="22" rx="5" fill="#1b9e77" stroke="none"/>
+<text x="387" y="357" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">5/5 (100%)</text>
+<rect x="520" y="95" width="220" height="330" rx="12" fill="#f8fafc" stroke="#e7edf2"/>
+<text x="630" y="130" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#18324b" text-anchor="middle">共享 Step Contract 7 案</text>
+<text x="540" y="200" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">A</text>
+<rect x="540" y="214" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="540" y="214" width="175.0" height="22" rx="5" fill="#3676c5" stroke="none"/>
+<text x="627" y="257" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">7/7 (100%)</text>
+<text x="540" y="300" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">B Seed</text>
+<rect x="540" y="314" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="540" y="314" width="125.0" height="22" rx="5" fill="#1b9e77" stroke="none"/>
+<text x="627" y="357" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">5/7 (71%)</text>
+<rect x="760" y="95" width="220" height="330" rx="12" fill="#f8fafc" stroke="#e7edf2"/>
+<text x="870" y="130" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#18324b" text-anchor="middle">Candidate E 5 可评分案</text>
+<text x="780" y="200" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">A</text>
+<rect x="780" y="214" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="780" y="214" width="105.0" height="22" rx="5" fill="#3676c5" stroke="none"/>
+<text x="867" y="257" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">3/5 (60%)</text>
+<text x="780" y="300" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#18324b" text-anchor="start">E</text>
+<rect x="780" y="314" width="175" height="22" rx="5" fill="#e7edf2" stroke="none"/>
+<rect x="780" y="314" width="175.0" height="22" rx="5" fill="#1b9e77" stroke="none"/>
+<text x="867" y="357" font-family="Arial,sans-serif" font-size="15" font-weight="700" fill="#18324b" text-anchor="middle">5/5 (100%)</text>
+<text x="40" y="470" font-family="Arial,sans-serif" font-size="14" font-weight="600" fill="#bd4b4b" text-anchor="start">W14 Candidate E: SPEC_GAP（不计 PASS）；不同分面不是同一统计比较。</text>
+<text x="40" y="502" font-family="Arial,sans-serif" font-size="14" font-weight="400" fill="#708090" text-anchor="start">A/B 与 E/A 都是合成离线执行，模型没有 MCP tools；结果不能代表真实客户端或学生效果。</text>
+</svg>

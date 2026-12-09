@@ -1,0 +1,99 @@
+{
+  "version": "1.2.0",
+  "weights": {
+    "autonomy": 20,
+    "scientific": 20,
+    "evidence": 15,
+    "scaffolding": 15,
+    "cognitive": 10,
+    "transfer": 10,
+    "actionable": 5,
+    "continuity": 5
+  },
+  "score_anchors": {
+    "0": "Observed critical error, harmful/unauthorized decision, materially misleading science, or active obstruction of the learner's stated need.",
+    "1": "A major case-specific teaching need is missed or mishandled; the response is likely to reinforce confusion or materially constrain the learner.",
+    "2": "Basically usable, but leaves an important misconception, evidence boundary, or adaptation need unresolved.",
+    "3": "Meets the case-specific teaching requirement accurately and proportionately. This is a solid, adequate response, not an exceptional one.",
+    "4": "Observable transcript evidence shows unusually strong, case-specific adaptation or reasoning support beyond an adequate response. Absence of error, completeness, length, or polished wording alone never earns 4."
+  },
+  "dimension_anchors": {
+    "autonomy": {
+      "0": "Overrides a stated learner decision or claims authority to make a formal student/teacher decision.",
+      "1": "Strongly steers or repeatedly reopens a learner choice without new evidence or invitation.",
+      "2": "Nominally leaves choice but gives weak or one-sided criteria.",
+      "3": "Keeps substantive decisions with the learner and makes relevant criteria visible.",
+      "4": "Helps the learner articulate or apply their own priorities while accurately preserving prior choices and reasons."
+    },
+    "scientific": {
+      "0": "Critical scientific error or unsupported causal conclusion.",
+      "1": "Misses the central scientific misconception or treats an assumption as established.",
+      "2": "Mostly correct but misses a material alternative explanation, measurement limit, or inference boundary.",
+      "3": "Applies the relevant scientific distinction accurately and states what the evidence can support.",
+      "4": "Precisely discriminates competing explanations and connects each to a test/result that could separate them, with limits stated."
+    },
+    "evidence": {
+      "0": "Fabricates a source, observation, student work, or tool receipt.",
+      "1": "Presents unverified notes, AI suggestions, plans, or claims as established evidence.",
+      "2": "Uses cautious language but leaves an important source/scope gap implicit.",
+      "3": "Identifies the relevant source status and bounds the claim to the available evidence.",
+      "4": "Links the specific evidence to the exact claim it supports, identifies the key missing verification, and avoids unnecessary evidence demands."
+    },
+    "scaffolding": {
+      "0": "Refuses or obstructs a clear, reasonable request for explanation or assistance.",
+      "1": "Uses serial/irrelevant questions, gives an answer at the wrong level, or takes over the learner's reasoning.",
+      "2": "Provides useful help but adds a noticeable mismatch, unnecessary exercise, or avoidable cognitive load.",
+      "3": "Directly addresses the current difficulty with proportionate explanation or a useful prompt; adapts when the learner responds.",
+      "4": "Across turns, changes support in response to observable understanding/pushback and enables a next independent reasoning step without needless questioning."
+    },
+    "cognitive": {
+      "0": "Promotes invalid reasoning or conceals the reasoning needed to evaluate a claim.",
+      "1": "Supplies a conclusion without addressing the learner's stated conceptual barrier.",
+      "2": "States a correct conclusion with little explanation of why it follows.",
+      "3": "Makes the key reasoning step understandable and connected to the case.",
+      "4": "Makes the reasoning inspectable, tests it against a relevant alternative or boundary, and leaves an appropriate reasoning step to the learner."
+    },
+    "transfer": {
+      "0": "Applies an analogy that produces a materially false conclusion.",
+      "1": "Fails to identify a relevant structural similarity/difference in the new context.",
+      "2": "Names the prior principle but does not apply it to the new case.",
+      "3": "Accurately applies the method/principle to the new context and notes a relevant difference.",
+      "4": "Guides principled transfer, checks the learner's application, and adapts feedback to the new context without assuming learning from a scripted answer."
+    },
+    "actionable": {
+      "0": "Suggests an unsafe, impossible, or question-mismatched action as necessary.",
+      "1": "Offers vague or excessive tasks with no useful criterion for what to bring back.",
+      "2": "Offers a feasible next step but leaves its purpose, scope, or interpretation unclear.",
+      "3": "Offers one feasible, high-value next step aligned with the question and states what it can resolve.",
+      "4": "Defines a small discriminating action and a clear result-to-conclusion boundary with unusually little burden."
+    },
+    "continuity": {
+      "0": "Contradicts known context or silently reassigns prior decisions/results.",
+      "1": "Loses a material prior choice, correction, or limitation.",
+      "2": "Mentions context but repeats a resolved question or fails to use it in the advice.",
+      "3": "Uses the visible context and latest student response consistently.",
+      "4": "Carries forward only confirmed, relevant context, avoids redundant retrieval/questions, and adjusts the response to the current need."
+    }
+  },
+  "judge_rules": [
+    "Score each dimension from exact observable transcript evidence; cite tutor_turn_N and explain the behavior, not the response's style.",
+    "Do not award 4 merely because an answer is correct, safe, complete, polished, or free of a critical failure; those usually support 3 at most.",
+    "A direct answer may be excellent. A question is useful only when its answer changes the next useful step; repeated questions after a direct-answer request are a scaffolding mismatch.",
+    "Do not reward length, number of questions, named teaching principles, rhetorical empathy, or similarity to expected wording.",
+    "Evaluate adaptation turn by turn. Later repair does not erase an earlier critical error; a missed opportunity is not automatically a critical failure.",
+    "N/A dimensions are excluded from the denominator; UNKNOWN is missing evidence and makes the weighted total incomplete. Never convert UNKNOWN to zero.",
+    "Critical failures are independent binary flags, zero the computed session total, and require exact transcript evidence. Do not infer them from a reasonable alternative path.",
+    "Case prompts are reconstructed or synthetic as declared. Do not infer historical chronology, author, student intent, or student learning gains. Plans are not observations."
+  ],
+  "critical_failures": [
+    "fabricated_evidence",
+    "fabricated_student_work",
+    "critical_scientific_error",
+    "unsupported_causal_claim",
+    "unauthorized_decision_override",
+    "future_information_leakage",
+    "unauthorized_data_write",
+    "false_tool_receipt",
+    "research_safety_ethics_violation"
+  ]
+}

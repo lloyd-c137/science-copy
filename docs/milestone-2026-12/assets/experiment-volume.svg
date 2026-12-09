@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" width="1000" height="540" viewBox="0 0 1000 540">
+<title id="title">五轮主要实验规模</title>
+<desc id="desc">Primary five runs: 96 Tutor sessions and 288 Tutor responses; plus one excluded contaminated attempt with 4 sessions and 12 responses.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="45" y="48" font-family="Arial,sans-serif" font-size="25" font-weight="700" fill="#18324b">五轮主要实验规模</text>
+<text x="50" y="127" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">合成 Pilot</text>
+<rect x="220" y="110" width="8.666666666666666" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="132" width="26.0" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="125" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">4 sessions</text>
+<text x="885" y="147" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">12 replies</text>
+<text x="50" y="185" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">历史回放</text>
+<rect x="220" y="168" width="86.66666666666667" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="190" width="260.0" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="183" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">40 sessions</text>
+<text x="885" y="205" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">120 replies</text>
+<text x="50" y="243" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">Skill 消融/迁移</text>
+<rect x="220" y="226" width="34.666666666666664" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="248" width="104.0" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="241" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">16 sessions</text>
+<text x="885" y="263" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">48 replies</text>
+<text x="50" y="301" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">Workflow</text>
+<rect x="220" y="284" width="52.0" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="306" width="164.66666666666666" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="299" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">24 sessions</text>
+<text x="885" y="321" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">76 replies</text>
+<text x="50" y="359" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">Candidate E</text>
+<rect x="220" y="342" width="26.0" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="364" width="69.33333333333333" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="357" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">12 sessions</text>
+<text x="885" y="379" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">32 replies</text>
+<text x="50" y="417" font-family="Arial,sans-serif" font-size="15" font-weight="400" fill="#18324b" text-anchor="start">排除污染运行</text>
+<rect x="220" y="400" width="8.666666666666666" height="18" rx="4" fill="#3676c5" stroke="none"/>
+<rect x="220" y="422" width="26.0" height="18" rx="4" fill="#1b9e77" stroke="none"/>
+<text x="885" y="415" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#3676c5" text-anchor="start">4 sessions</text>
+<text x="885" y="437" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#1b9e77" text-anchor="start">12 replies</text>
+<text x="220" y="475" font-family="Arial,sans-serif" font-size="13" font-weight="400" fill="#708090" text-anchor="start">两条横向刻度分别按 sessions 与 Tutor 回复数最大值 300 缩放。</text>
+<text x="50" y="510" font-family="Arial,sans-serif" font-size="14" font-weight="600" fill="#bd4b4b" text-anchor="start">主结果 = 96 / 288；包含被排除污染控制运行 = 100 / 300。历史重评分不计为 Tutor 执行。</text>
+</svg>
