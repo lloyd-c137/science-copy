@@ -165,6 +165,15 @@ class AgentConnection(unittest.TestCase):
         tools, _ = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "proposal_agent_status", "arguments": {}}}, transport_session)
         identity = json.loads(tools["result"]["content"][0]["text"])
         self.assertTrue(identity["identity_verified"])
+        agents=self.json_body(self.request("GET","/api/agents",headers={"Cookie":cookie}))
+        self.assertTrue(next(a for a in agents if a["id"]==identity["id"])["verified_at"])
+        catalog,_=mcp({"jsonrpc":"2.0","id":22,"method":"tools/list"},transport_session)
+        for tool in catalog["result"]["tools"]:
+            self.assertNotIn(tool["name"],{"proposal_read_project","proposal_submit","proposal_review"})
+            schema=tool["inputSchema"]
+            self.assertNotIn("stage_session",schema["properties"])
+            if "project_id" in schema["properties"] and tool["name"] not in {"proposal_open_research_session","proposal_discover_research_context"}:
+                self.assertIn("research_session_id",schema["required"])
 
         discovered, _ = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
             "name": "proposal_discover_research_context", "arguments": {"project_id": project}}}, transport_session)
@@ -215,6 +224,23 @@ class AgentConnection(unittest.TestCase):
             self.assertEqual(("agent", identity["id"], research_session["id"]), tuple(row))
             other_branch = conn.execute("SELECT id FROM v2_branches WHERE project=? AND id<>? LIMIT 1", (project, branch["id"])).fetchone()
 
+        scoped={**auth_header,"X-Research-Session":research_session["id"]}
+        for action in ("reset","workspace","progress"):
+            self.assertEqual(403,self.request("POST",f"/api/projects/{project}/{action}",headers=scoped,body={})[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("UPDATE agent_tokens SET scopes=? WHERE kind='access' AND agent_id=?",(json.dumps(["research:read"]),identity["id"]))
+        read_only,_=mcp({"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"proposal_get_context","arguments":{
+            "project_id":project,"research_session_id":research_session["id"]}}},transport_session)
+        self.assertIn(branch["id"],read_only["result"]["content"][0]["text"])
+        self.assertEqual(403,self.request("POST",f"/api/v2/branches/{branch['id']}/worksheets",headers=scoped,body={})[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("UPDATE agent_tokens SET scopes=? WHERE kind='access' AND agent_id=?",(json.dumps(["research:read","research:write"]),identity["id"]))
+
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("DELETE FROM v2_activity_students WHERE student='U2' AND activity=?",(activity,))
+        self.assertEqual(403,self.request("GET",f"/api/v2/branches/{branch['id']}/worksheets",headers=scoped)[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("INSERT INTO v2_activity_students VALUES(?,?,?)",(activity,'U2','test'))
         # Agent cannot switch branches or submit the student's formal branch request.
         if other_branch:
             blocked = self.request("GET", f"/api/v2/branches/{other_branch[0]}/worksheets",
@@ -373,6 +399,7 @@ class AgentConnection(unittest.TestCase):
         wrong_audience = self.request("POST", "/mcp", headers={"Authorization": "Bearer " + access,
             "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}, body={"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
         self.assertEqual(401, wrong_audience[0])
+        self.assertEqual(401,self.request("GET","/api/home",headers=auth_header)[0])
         with closing(server.connect(self.db)) as conn, conn:
             conn.execute("UPDATE agent_tokens SET resource=? WHERE token_hash=?", (self.origin + "/mcp", token_hash))
 

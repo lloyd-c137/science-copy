@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from mcp.server.auth.provider import (
     AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
@@ -133,14 +133,14 @@ class Provider(OAuthAuthorizationServerProvider):
                 c.execute("UPDATE agent_tokens SET revoked=? WHERE family=?", (time.time(), row["family"]))
                 c.commit()
                 raise TokenError("invalid_grant", "Refresh token reuse detected; this token family was revoked.")
-            if scopes and not set(scopes).issubset(json.loads(row["scopes"])):
+            if scopes and ("research:read" not in scopes or not set(scopes).issubset(json.loads(row["scopes"]))):
                 raise TokenError("invalid_scope", "Refresh cannot expand the granted scope.")
             c.execute("UPDATE agent_tokens SET revoked=? WHERE family=?", (time.time(), row["family"]))
             user = c.execute("SELECT s.enabled,u.role FROM v2_user_status s JOIN users u ON u.id=s.user WHERE s.user=?", (row["user_id"],)).fetchone()
             agent = c.execute("SELECT revoked FROM agent_identities WHERE id=?", (row["agent_id"],)).fetchone()
             if not user or not user["enabled"] or user["role"] != "student" or not agent or agent[0]:
                 raise TokenError("invalid_grant", "The account or Agent authorization is no longer active.")
-            return self._issue(c, client_id=client.client_id, user_id=row["user_id"], agent_id=row["agent_id"], scopes=json.loads(row["scopes"]), resource=row["resource"], family=row["family"])
+            return self._issue(c, client_id=client.client_id, user_id=row["user_id"], agent_id=row["agent_id"], scopes=scopes or json.loads(row["scopes"]), resource=row["resource"], family=row["family"])
 
     async def load_access_token(self, token):
         with closing(self.db()) as c, c:
@@ -260,9 +260,10 @@ def create_mcp_app(db_path, origin):
         import coach_mcp
     from mcp import types
 
+    remote_excluded={"proposal_recheck","proposal_search_project_files","proposal_read_project_file","proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
+
     async def list_tools(ctx, params):
         rows = []
-        remote_excluded={"proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
         for row in coach_mcp.TOOLS:
             if row["name"] in remote_excluded:
                 continue
@@ -286,7 +287,8 @@ def create_mcp_app(db_path, origin):
             raise ValueError("Agent identity is unavailable.")
         name, arguments = params.name, params.arguments or {}
         if name == "proposal_agent_status":
-            with closing(provider.db()) as c:
+            with closing(provider.db()) as c, c:
+                c.execute("UPDATE agent_identities SET verified_at=? WHERE id=? AND user_id=? AND revoked IS NULL",(time.time(),token.agent_id,token.subject))
                 row = c.execute("SELECT a.id,a.name,a.user_id,u.name AS student,u.role,a.last_used,a.revoked FROM agent_identities a JOIN users u ON u.id=a.user_id WHERE a.id=?", (token.agent_id,)).fetchone()
             result = dict(row) if row else {}
             result["scopes"] = token.scopes
@@ -299,9 +301,9 @@ def create_mcp_app(db_path, origin):
         if name == "proposal_discover_research_context":
             remote = RemoteClient(origin, token.token)
             project=arguments.get('project_id','')
-            result=remote.request('/api/v2/projects/'+project+'/context')
+            result=remote.request('/api/v2/projects/'+quote(project,safe='')+'/context')
             return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
-        if name not in coach_mcp.SCHEMAS:
+        if name in remote_excluded or name not in coach_mcp.SCHEMAS:
             raise ValueError("Unknown teaching tool.")
         try:
             args = dict(arguments)
@@ -310,15 +312,17 @@ def create_mcp_app(db_path, origin):
                 args["stage_session"] = "remote"
             result = coach_mcp.run_tool(name, args, client=RemoteClient(origin, token.token, research_session_id))
             return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
-        except Exception as exc:
+        except coach_mcp.ToolError as exc:
             return types.CallToolResult(content=[types.TextContent(type="text", text=str(exc))], isError=True)
+        except Exception:
+            return types.CallToolResult(content=[types.TextContent(type="text", text="操作未确认，请重新读取项目状态。")], isError=True)
 
     server = Server("proposal-research-tutor", on_list_tools=list_tools, on_call_tool=call_tool)
     origin_url = origin.rstrip("/")
     client_options = ClientRegistrationOptions(enabled=True, valid_scopes=sorted(RESEARCH_SCOPES), default_scopes=sorted(RESEARCH_SCOPES))
     revocation_options = RevocationOptions(enabled=True)
     auth_settings = AuthSettings(issuer_url=origin_url, resource_server_url=origin_url+"/mcp", validate_token_resource=True,
-        required_scopes=["research:read", "research:write"], client_registration_options=client_options, revocation_options=revocation_options)
+        required_scopes=["research:read"], client_registration_options=client_options, revocation_options=revocation_options)
     app = server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1", auth=auth_settings,
         token_verifier=ProviderTokenVerifier(provider), auth_server_provider=provider,
         custom_starlette_routes=[Route("/oauth/consent", make_consent_handler(provider), methods=["GET", "POST"])])
@@ -359,15 +363,27 @@ def create_mcp_app(db_path, origin):
 class RemoteClient:
     """Small adapter that reuses coach_mcp tool semantics over the first-party API."""
     def __init__(self, origin, access_token, research_session_id=""):
-        from .coach_mcp import Client
+        if __package__:
+            from .coach_mcp import Client
+        else:
+            from coach_mcp import Client
         self._client = Client(origin, access_token)
         self.research_session_id = research_session_id
         self.remote_agent = True
     def request(self, path, body=None, binary=False):
         return self._client.request(path, body, binary=binary, research_session_id=self.research_session_id)
     def write(self, path, body):
-        return self._client.write(path, body, research_session_id=self.research_session_id)
+        # No shared desktop retry journal on the server. Retry with the original request_id.
+        if __package__:
+            from . import context_archive
+        else:
+            import context_archive
+        result = self.request(path, body)
+        receipt = context_archive.receipt(result)
+        if isinstance(receipt, dict) and 'next_read' in receipt:
+            receipt['next_read'] = '请使用 proposal_get_context 核对当前研究阶段。'
+        return receipt
     def session_scope(self, project):
-        return self.request("/api/agent/research-sessions/" + self.research_session_id)
+        return self.request("/api/agent/research-sessions/" + quote(self.research_session_id,safe=""))
     def __getattr__(self, name):
         return getattr(self._client, name)

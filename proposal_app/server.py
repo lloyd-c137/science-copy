@@ -160,6 +160,8 @@ def init_db(path, demo=True):
         """)
         user_columns={r['name'] for r in c.execute('PRAGMA table_info(users)')}
         if 'avatar' not in user_columns: c.execute('ALTER TABLE users ADD COLUMN avatar TEXT')
+        if 'verified_at' not in {r['name'] for r in c.execute('PRAGMA table_info(agent_identities)')}:
+            c.execute('ALTER TABLE agent_identities ADD COLUMN verified_at REAL')
         grant_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_grants)')}
         if 'last_sync' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN last_sync REAL')
         if 'synced_count' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN synced_count INTEGER NOT NULL DEFAULT 0')
@@ -486,6 +488,12 @@ def write_card(c,user,card,action,b,student_messages=None,coach=False):
 class Handler(BaseHTTPRequestHandler):
     server_version="ResearchCoach/1"
     protocol_version="HTTP/1.1"
+    def log_request(self, code='-', size='-'):
+        # Never persist OAuth parameters, private identifiers or filenames.
+        route=self.path.split('?',1)[0].split('/')[1:2]
+        group=route[0] if route and route[0] in ('api','oauth','mcp','token','authorize','healthz','readyz') else 'web'
+        self.log_message('%s %s %s', self.command, group, code)
+
     def respond(self, status, data, mime="application/json; charset=utf-8", headers=None):
         if not isinstance(data,bytes):
             data=dump(data).encode("utf-8")
@@ -515,6 +523,9 @@ class Handler(BaseHTTPRequestHandler):
         self.token_hash=hashlib.sha256(token.encode()).hexdigest()
         self.agent_access=None
         agent=c.execute("SELECT t.*,a.revoked AS agent_revoked FROM agent_tokens t JOIN agent_identities a ON a.id=t.agent_id JOIN v2_user_status x ON x.user=t.user_id AND x.enabled=1 WHERE t.token_hash=? AND t.kind='access' AND t.revoked IS NULL AND t.expires>? AND a.revoked IS NULL",(self.token_hash,time.time())).fetchone()
+        if agent and (agent['resource']!=getattr(self.server,'agent_origin','')+'/mcp'
+                      or 'research:read' not in json.loads(agent['scopes'])):
+            raise Problem(401,'当前授权不适用于此服务。')
         if agent:
             self.agent_access=dict(agent)
             row=c.execute("SELECT u.* FROM users u WHERE u.id=?",(agent['user_id'],)).fetchone()
@@ -533,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         row=c.execute("SELECT rs.*,b.status AS branch_status,b.current_stage,si.stage AS bound_stage,si.status AS stage_status,s.position AS stage_position FROM research_sessions rs JOIN v2_branches b ON b.id=rs.branch_id AND b.project=rs.project_id JOIN v2_stage_instances si ON si.id=rs.stage_instance_id AND si.branch=rs.branch_id JOIN v2_stages s ON s.id=si.stage WHERE rs.id=? AND rs.agent_id=? AND rs.user_id=? AND rs.ended IS NULL",(sid,self.agent_access['agent_id'],self.agent_access['user_id'])).fetchone()
         if not row: raise Problem(403,'研究会话不存在、已结束，或不属于当前 Agent。')
+        try:
+            v2_platform.project_scope(c,{'id':row['user_id'],'role':'student'},row['project_id'])
+        except PermissionError as exc:
+            raise Problem(403,'该项目已不在当前授权范围内。') from exc
         active=(row['branch_status']=='ACTIVE' and row['current_stage']==row['bound_stage'] and row['stage_status']=='IN_PROGRESS')
         if write and not active: raise Problem(409,'研究会话绑定的阶段或分支已失效；请读取新上下文并开启新会话。')
         if write and 'research:write' not in json.loads(self.agent_access['scopes']): raise Problem(403,'当前 Agent 没有研究写入授权。')
@@ -566,10 +581,13 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("INSERT INTO sessions VALUES(?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),row["id"],time.time()+7*86400))
         secure = '; Secure' if (getattr(self.server,'agent_origin',None) or self.server.plugin_origin or '').startswith('https://') else ''
         self.extra_headers={"Set-Cookie":f"coach_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800{secure}"}
+        # Browser sessions use the HttpOnly cookie. Retain the CLI login contract.
+        if self.headers.get('Origin') or self.headers.get('Sec-Fetch-Site'):
+            return dict(user=public_user(row))
         return dict(user=public_user(row),token=token)
 
     def project_url(self, pid):
-        origin = self.server.plugin_origin or f'http://127.0.0.1:{self.server.server_port}'
+        origin = getattr(self.server,'agent_origin',None) or self.server.plugin_origin or f'http://127.0.0.1:{self.server.server_port}'
         return f'{origin}/?project={pid}'
 
     def api(self,c,path,b,is_post):
@@ -722,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/agents' and not is_post:
             if self.agent_access: raise Problem(403,'请由学生本人登录后管理 Agent 授权。')
             if user['role']!='student': raise Problem(403,'Agent Connections 仅限学生账号。')
-            rows=c.execute("SELECT a.id,a.name,a.created,a.last_used,a.revoked,(SELECT json_group_array(DISTINCT value) FROM agent_tokens t,json_each(t.scopes) WHERE t.agent_id=a.id AND t.revoked IS NULL AND t.expires>?) AS scopes,(SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC",(time.time(),user['id'])).fetchall()
+            rows=c.execute("SELECT a.id,a.name,a.created,a.last_used,a.verified_at,a.revoked,(SELECT json_group_array(DISTINCT value) FROM agent_tokens t,json_each(t.scopes) WHERE t.agent_id=a.id AND t.revoked IS NULL AND t.expires>?) AS scopes,(SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC",(time.time(),user['id'])).fetchall()
             return [dict(r,scopes=json.loads(r['scopes'] or '[]')) for r in rows]
         sync_status_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-status',path)
         if sync_status_match and not is_post:
@@ -846,9 +864,10 @@ class Handler(BaseHTTPRequestHandler):
             if match and not is_post:
                 row=c.execute("SELECT rs.*,b.status AS branch_status,b.current_stage,si.stage AS bound_stage,si.status AS stage_status FROM research_sessions rs JOIN v2_branches b ON b.id=rs.branch_id AND b.project=rs.project_id JOIN v2_stage_instances si ON si.id=rs.stage_instance_id AND si.branch=rs.branch_id WHERE rs.id=? AND rs.agent_id=? AND rs.user_id=? AND rs.ended IS NULL",(match[1],self.agent_access['agent_id'],user['id'])).fetchone()
                 if not row: raise Problem(404,'研究会话不存在或已结束。')
+                v2_platform.project_scope(c,user,row['project_id'])
                 active=row['branch_status']=='ACTIVE' and row['current_stage']==row['bound_stage'] and row['stage_status']=='IN_PROGRESS'
                 return {'id':row['id'],'agent_id':row['agent_id'],'student_id':row['user_id'],'project_id':row['project_id'],'branch_id':row['branch_id'],'stage_instance_id':row['stage_instance_id'],'active':active}
-            context_discovery=bool(not is_post and re.fullmatch(r'/api/v2/projects/[A-Za-z0-9_-]+/context',path))
+            context_discovery=bool(not is_post and not self.headers.get('X-Research-Session') and re.fullmatch(r'/api/v2/projects/[A-Za-z0-9_-]+/context',path))
             if context_discovery and 'research:read' not in json.loads(self.agent_access['scopes']):
                 raise Problem(403,'当前 Agent 没有研究读取授权。')
             if path not in ('/api/home','/api/me') and not context_discovery:
@@ -861,6 +880,17 @@ class Handler(BaseHTTPRequestHandler):
                     branch_match=re.match(r'^/api/v2/projects/[A-Za-z0-9_-]+/branches/([A-Za-z0-9_-]+)(?:/|$)',path)
                 if branch_match and branch_match[1]!=agent_scope['branch_id']:
                     raise Problem(403,'研究会话不能跨分支访问。')
+                # An OAuth grant never gives the client the student's full Web session.
+                if path.startswith('/api/v2/'):
+                    permitted = (r'/api/v2/branches/[\w-]+/worksheets' if is_post else
+                        r'/api/v2/(?:feedback|projects/[\w-]+/(?:context|branches/[\w-]+/skills(?:/[\w-]+)?)|branches/[\w-]+/(?:templates|worksheets(?:/[\w-]+(?:/history)?)?))')
+                else:
+                    permitted = (r'/api/projects/[\w-]+/(?:continuity|quality|sources|files|research-(?:objects|search|check|handoff|focus|deliverable))' if is_post else
+                        r'/api/projects/[\w-]+(?:/discussions)?')
+                if not re.fullmatch(permitted,path):
+                    raise Problem(403,'此操作不在科研助理授权范围内。')
+                if path.endswith('/files') and is_post:
+                    b['material_origin']='ai_generated'
                 for key in ('branch_id','stage_instance_id'):
                     bound={'branch_id':agent_scope['branch_id'],'stage_instance_id':agent_scope['stage_instance_id']}[key]
                     if b.get(key) and b[key]!=bound:
@@ -1039,6 +1069,8 @@ class Handler(BaseHTTPRequestHandler):
             if (action in ('quality','quality-decision','progress') or (action or '').startswith('research-')) and is_post:
                 archive = self.server.project_archive.read(card, force=True)
                 student_messages = {m['id']: m['text'] for conversation in archive['conversations'] for m in conversation['messages'] if m['role'] == 'user'}
+            if not self.server.demo and action in ('search-project-files','read-project-file'):
+                raise Problem(403,'教学服务器不提供本地文件访问。')
             if action in ('search-project-files','read-project-file'):
                 if not is_post: raise Problem(405,'请提供检索或读取参数。')
                 root=self.server.workspaces.visible(card['student_id'],pid)
@@ -1049,6 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
                     return project_files.read(root,b.get('path',''),b.get('offset',0),b.get('limit',12000))
                 except (OSError,ValueError,TypeError):
                     raise Problem(422,'无法读取该项目资料，请使用搜索结果中的有效路径及分页参数。')
+            if action in ('workspace','open-folder','pick-folder','review-coach') and not self.server.demo:
+                raise Problem(403,'教学服务器不提供本地桌面操作。')
             if action in ('workspace','open-folder','pick-folder'):
                 assert_role(user,'student')
                 if self.client_address[0] not in ('127.0.0.1','::1') or self.server.server_address[0] not in ('127.0.0.1','::1'):
@@ -1190,7 +1224,7 @@ class Handler(BaseHTTPRequestHandler):
                     return json.loads(snapshot[0])
                 raise Problem(404,"找不到这个项目版本。")
             if is_post and action:
-                result=write_card(c,user,card,action,b,student_messages,bool(coach_session))
+                result=write_card(c,user,card,action,b,student_messages,bool(coach_session or self.agent_access))
                 result["return_url"]=self.project_url(pid)
                 result["receipt"]={"saved":True,"step":b.get("step"),"stage_complete":bool(b.get("complete") and result.get("milestone",{}).get("version")==result["version"]),
                     "complete":bool(b.get("complete") and result.get("milestone",{}).get("version")==result["version"]),
@@ -1215,6 +1249,17 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             self.mime="application/json; charset=utf-8"
             self.extra_headers={}
+            if not is_post and path=='/healthz':
+                return self.respond(200,{'status':'live'})
+            if not is_post and path=='/readyz':
+                sidecar=getattr(self.server,'agent_asgi_server',None)
+                ready=bool(sidecar and sidecar.started and self.server.agent_asgi_thread.is_alive())
+                try:
+                    with closing(sqlite3.connect(Path(self.server.db_path).resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                        ready=ready and db.execute("SELECT value FROM v2_meta WHERE key='schema_version'").fetchone()==('2',)
+                except sqlite3.Error:
+                    ready=False
+                return self.respond(200 if ready else 503,{'status':'ready' if ready else 'unavailable'})
             if not is_post and path == '/first-use.html':
                 self.send_response(302); self.send_header('Location','/agent-connections.html'); self.send_header('Cache-Control','no-store'); self.end_headers(); return
             if not is_post and path in ('/connect.html','/plugin-connect.html'):
@@ -1352,13 +1397,18 @@ def serve(path,port,host="127.0.0.1",demo=True,*,plugin_origin=None,plugin_packa
     plugin_origin = None
     if remote and demo:
         raise ValueError("校内共享请使用 --no-demo 和独立教学数据库。")
+    if remote and not agent_origin:
+        raise ValueError('共享服务必须指定 HTTPS --agent-origin。')
+    if demo and agent_origin and agent_origin.startswith('https:'):
+        raise ValueError('HTTPS 服务请使用 --no-demo 与独立数据库。')
     init_db(path,demo)
-    if remote:
+    if not demo:
         with closing(connect(path)) as conn:
             if conn.execute("SELECT 1 FROM settings WHERE key='demo' AND value='1'").fetchone() or conn.execute("SELECT 1 FROM users WHERE username IN ('student','student2','teacher') AND id IN ('U1','U2','U3')").fetchone():
                 raise ValueError("请使用没有演示账号的独立教学数据库。")
     server=ResearchHTTPServer((host,port),Handler)
     server.db_path=path
+    server.demo=demo
     server.plugin_origin = plugin_origin
     server.plugin_package = Path(plugin_package).resolve() if plugin_package else None
     server.plugin_macos_package = Path(plugin_macos_package).resolve() if plugin_macos_package else None

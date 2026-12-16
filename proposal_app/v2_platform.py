@@ -67,7 +67,10 @@ def _dump(value):
 
 def migrate(conn):
     """Idempotently seed a Main Branch and preserve old student progress as unverified."""
-    conn.executescript(SCHEMA)
+    # executescript implicitly commits the caller's pending roster changes.
+    for statement in SCHEMA.split(';'):
+        if statement.strip():
+            conn.execute(statement)
     worksheet_columns={r['name'] for r in conn.execute('PRAGMA table_info(v2_worksheets)')}
     for name,declaration in {'created_by_type':"TEXT NOT NULL DEFAULT 'human'",'created_by_agent':'TEXT','created_research_session':'TEXT'}.items():
         if name not in worksheet_columns: conn.execute(f'ALTER TABLE v2_worksheets ADD COLUMN {name} {declaration}')
@@ -78,7 +81,7 @@ def migrate(conn):
     version=conn.execute("SELECT value FROM v2_meta WHERE key='schema_version'").fetchone()
     if version and int(version['value'])>2: raise RuntimeError('数据库版本高于当前程序，拒绝降级启动。')
     conn.execute('INSERT OR IGNORE INTO v2_user_status(user,enabled,updated) SELECT id,1,? FROM users',(now,))
-    conn.execute('INSERT OR IGNORE INTO v2_activity_students(activity,student,created) SELECT activity,student,? FROM projects',(now,))
+    conn.execute('INSERT OR IGNORE INTO v2_activity_students(activity,student,created) SELECT activity,student,? FROM projects p WHERE NOT EXISTS(SELECT 1 FROM v2_branches b WHERE b.project=p.id)',(now,))
     activities = conn.execute('SELECT id FROM activities').fetchall()
     stage_ids = {}
     for activity in activities:
@@ -97,6 +100,14 @@ def migrate(conn):
         branch = conn.execute('SELECT id FROM v2_branches WHERE project=? ORDER BY created LIMIT 1', (pid,)).fetchone()
         if not branch:
             bid = _id('B')
+            if version and version['value']=='2' and card.get('current_step')==1:
+                first=conn.execute('SELECT * FROM v2_stages WHERE activity=? AND enabled=1 ORDER BY position,id LIMIT 1',(aid,)).fetchone()
+                if not first: raise ValueError('活动至少需要一个启用阶段。')
+                sid=first['id']
+                conn.execute('INSERT INTO v2_branches VALUES(?,?,?,?,?,?,?,?,?)',(bid,pid,'Main',None,sid,'ACTIVE',sid,1,now))
+                definition=conn.execute('SELECT definition FROM v2_stage_versions WHERE stage=? AND version=?',(sid,first['version'])).fetchone()[0]
+                conn.execute('INSERT INTO v2_stage_instances VALUES(?,?,?,?,?,?,1,NULL,NULL,NULL)',(_id('SI'),bid,sid,first['version'],definition,'IN_PROGRESS'))
+                continue
             step = max(1, min(6, int(card.get('current_step') or 1)))
             conn.execute('INSERT INTO v2_branches VALUES(?,?,?,?,?,?,?,?,?)',
                          (bid, pid, 'Main', None, stage_ids.get((aid, step)), 'ACTIVE', stage_ids.get((aid, step)), 1, now))
@@ -125,6 +136,7 @@ def migrate(conn):
                              (sid,activity['id'],folder,folder,content,_dump(refs),1,1,activity['teacher'],now))
                 conn.execute('INSERT OR IGNORE INTO v2_skill_versions VALUES(?,?,?,?,?)',
                              (sid,1,_dump(dict(name=folder,description=folder,content=content,references=refs)),'system',now))
+                if conn.execute('SELECT version FROM v2_skills WHERE id=?',(sid,)).fetchone()[0]>1: continue
                 first=1 if folder=='research-proposal-coach' else 6
                 last=5 if first==1 else 6
                 for n in range(first,last+1):
@@ -167,6 +179,15 @@ def _current(conn, branch):
     if not branch['current_stage']: return None
     return conn.execute('SELECT * FROM v2_stage_instances WHERE branch=? AND stage=?', (branch['id'], branch['current_stage'])).fetchone()
 
+def _next_stage(conn, activity, branch_id, stage):
+    # Reordering must never reactivate an approved instance on this branch.
+    return conn.execute("""SELECT s.id,s.version FROM v2_stages s
+        WHERE s.activity=? AND s.enabled=1 AND s.position>(SELECT position FROM v2_stages WHERE id=?)
+        AND NOT EXISTS (SELECT 1 FROM v2_stage_instances i
+                        WHERE i.branch=? AND i.stage=s.id AND i.status='APPROVED')
+        ORDER BY s.position,s.id LIMIT 1""",(activity,stage,branch_id)).fetchone()
+
+
 def context(conn, user, project):
     project_scope(conn, user, project)
     branches = []
@@ -177,10 +198,12 @@ def context(conn, user, project):
         for definition in conn.execute('SELECT * FROM v2_stages WHERE activity=? ORDER BY position',(activity,)):
             instance=instances.get(definition['id'])
             stage_definition=json.loads(conn.execute('SELECT definition FROM v2_stage_versions WHERE stage=? AND version=?',(definition['id'],definition['version'])).fetchone()['definition'])
-            if instance and instance['status']!='APPROVED':
+            if not instance or (b['status']=='ACTIVE' and instance['status']!='APPROVED'):
                 stage_definition.update(enabled=bool(definition['enabled']),position=definition['position'],version=definition['version'])
-            stages.append((dict(instance) if instance else {}) | {'stage':definition['id'],'position':definition['position'],'status':instance['status'] if instance else 'NOT_STARTED','definition':json.loads(instance['definition']) if instance else stage_definition,'id':instance['id'] if instance else None,'legacy_state':instance['legacy_state'] if instance else None,'revision':instance['revision'] if instance else 0})
-        requests=[dict(r) for r in conn.execute('SELECT id,kind,reason,reflection,status,decision_reason,improvement,created,decided FROM v2_review_requests WHERE branch=? ORDER BY created DESC',(b['id'],))]
+            else:
+                stage_definition=json.loads(instance['definition'])
+            stages.append((dict(instance) if instance else {}) | {'stage':definition['id'],'position':definition['position'],'status':instance['status'] if instance else 'NOT_STARTED','definition':stage_definition,'id':instance['id'] if instance else None,'legacy_state':instance['legacy_state'] if instance else None,'revision':instance['revision'] if instance else 0})
+        requests=[dict(r) for r in conn.execute('SELECT id,kind,source_instance,decided_by,reason,reflection,status,decision_reason,improvement,created,decided FROM v2_review_requests WHERE branch=? ORDER BY created DESC,rowid DESC',(b['id'],))]
         branches.append(dict(b, stages=stages, requests=requests))
     return {'branches': branches, 'active_branch': next((b for b in branches if b['status']=='ACTIVE'), None)}
 
@@ -434,6 +457,7 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
         if agent: raise PermissionError('Agent 不能代替学生提交新增研究分支申请。')
         if user['role']!='student': raise PermissionError('只能由学生本人申请新增研究分支。')
         source=_branch(conn,user,body.get('source_branch',''))
+        if source['project']!=project: raise PermissionError('来源分支不属于当前项目。')
         if source['status']=='ARCHIVED': raise ValueError('存档分支不能开启新分支。')
         target=body.get('stage_id') or source['current_stage']
         stage=_stage(conn,target)
@@ -467,7 +491,7 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
             if target_stage['position']>=current_def['position'] or not target_stage['enabled']: raise ValueError('回退目标须是当前阶段之前的启用阶段。')
         else:
             activity=conn.execute('SELECT activity FROM projects WHERE id=?',(project,)).fetchone()['activity']
-            target_stage=conn.execute('SELECT id,version FROM v2_stages WHERE activity=? AND enabled=1 AND position>(SELECT position FROM v2_stages WHERE id=?) ORDER BY position LIMIT 1',(activity,current['stage'])).fetchone()
+            target_stage=_next_stage(conn,activity,bid,current['stage'])
             target=target_stage['id'] if target_stage else ''
         target_version=target_stage['version'] if target_stage else None
         if conn.execute("SELECT 1 FROM v2_review_requests WHERE branch=? AND status='PENDING'",(bid,)).fetchone(): raise ValueError('该分支已有待审申请。')
@@ -475,6 +499,8 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
         latest_definition=conn.execute('SELECT definition FROM v2_stage_versions WHERE stage=? AND version=?',(current_definition['id'],current_definition['version'])).fetchone()['definition']
         conn.execute("UPDATE v2_stage_instances SET status='PENDING_REVIEW',revision=revision+1,definition_version=?,definition=? WHERE id=?",(current_definition['version'],latest_definition,current['id']))
         rid=_id('RR'); snapshot=dict(branch=bid,branch_revision=branch['revision'],stage=current['id'],stage_revision=current['revision'],stage_definition_version=current_definition['version'],target_stage=target,target_definition_version=target_version)
+        snapshot.update(name=current_definition['name'],requirements=current_definition['requirements'],
+                        worksheets=[dict(w) for w in conn.execute('SELECT id,revision FROM v2_worksheets WHERE stage_instance=? AND branch=?',(current['id'],bid))])
         conn.execute('INSERT INTO v2_review_requests(id,kind,project,branch,source_instance,target_stage,reason,reflection,snapshot,expected_revision,status,created_by,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                      (rid,kind,project,bid,current['id'],target,reason,reflection,_dump(snapshot),branch['revision'], 'PENDING',user['id'],now))
         return {'id':rid,'status':'PENDING'}
@@ -497,6 +523,10 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
         if enabled in (0,1,'0','1'): enabled=bool(int(enabled))
         if type(enabled) is not bool: raise ValueError('阶段启用状态无效。')
         if len(op)>3:
+            if not enabled and conn.execute("SELECT 1 FROM v2_branches WHERE status='ACTIVE' AND current_stage=?",(sid,)).fetchone():
+                raise ValueError('有学生正在本阶段学习，暂不能停用。')
+            if not enabled and not conn.execute('SELECT 1 FROM v2_stages WHERE activity=? AND enabled=1 AND id<>?',(aid,sid)).fetchone():
+                raise ValueError('至少保留一个启用阶段。')
             if body.get('version')!=old['version']: raise RuntimeError('阶段已被其他人修改，请刷新。')
             if position<old['position']: conn.execute('UPDATE v2_stages SET position=position+1 WHERE activity=? AND position>=? AND position<? AND id<>?',(aid,position,old['position'],sid))
             elif position>old['position']: conn.execute('UPDATE v2_stages SET position=position-1 WHERE activity=? AND position>? AND position<=? AND id<>?',(aid,old['position'],position,sid))
@@ -508,6 +538,8 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
             version=1; conn.execute('INSERT INTO v2_stages VALUES(?,?,?,?,?,?,?,?,?)',(sid,aid,name,description,requirements,position,int(enabled),version,now))
         definition=dict(id=sid,name=name,description=description,requirements=requirements,position=position,enabled=enabled,version=version)
         conn.execute('INSERT INTO v2_stage_versions VALUES(?,?,?,?,?)',(sid,version,_dump(definition),user['id'],now))
+        conn.execute("""UPDATE v2_stage_instances SET definition=?,definition_version=?
+            WHERE stage=? AND status!='APPROVED' AND branch IN (SELECT id FROM v2_branches WHERE status='ACTIVE')""",(_dump(definition),version,sid))
         _invalidate_activity_reviews(conn,aid,'阶段配置或排序已变化，原申请已失效。')
         return definition
     if op[0]=='activities' and len(op)==3 and op[2]=='rubrics':
@@ -524,8 +556,8 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
         if old and (old['owner']!=user['id'] or old['activity']!=aid): raise PermissionError('无权修改此量规。')
         if old and body.get('version')!=old['version']: raise RuntimeError('量规已有新版本，请刷新。')
         ver=old['version']+1 if old else 1
-        if old: conn.execute('UPDATE v2_rubrics SET name=?,dimensions=?,version=?,updated=? WHERE id=?',(name,_dump(dims),ver,now(),rid))
-        else: conn.execute('INSERT INTO v2_rubrics VALUES(?,?,?,?,?,?,?)',(rid,aid,name,_dump(dims),ver,user['id'],now()))
+        if old: conn.execute('UPDATE v2_rubrics SET name=?,dimensions=?,version=?,updated=? WHERE id=?',(name,_dump(dims),ver,now,rid))
+        else: conn.execute('INSERT INTO v2_rubrics VALUES(?,?,?,?,?,?,?)',(rid,aid,name,_dump(dims),ver,user['id'],now))
         conn.execute('INSERT INTO v2_rubric_versions VALUES(?,?,?,?,?)',(rid,ver,_dump({'name':name,'dimensions':dims}),user['id'],now))
         return dict(id=rid,name=name,dimensions=dims,version=ver)
     if op[0]=='activities' and len(op)==5 and op[2]=='rubrics' and op[4]=='versions' and method=='GET':
@@ -558,7 +590,7 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
                     raise RuntimeError('阶段要求在申请后发生变化，请由学生重新确认后提交。')
             if req['kind']=='STAGE_ADVANCE':
                 activity=conn.execute('SELECT activity FROM projects WHERE id=?',(req['project'],)).fetchone()['activity']
-                latest=conn.execute('SELECT id FROM v2_stages WHERE activity=? AND enabled=1 AND position>(SELECT position FROM v2_stages WHERE id=?) ORDER BY position LIMIT 1',(activity,source['stage'])).fetchone()
+                latest=_next_stage(conn,activity,branch['id'],source['stage'])
                 if (latest['id'] if latest else '') != req['target_stage']:
                     raise RuntimeError('阶段顺序已变化，请由学生确认最新的下一阶段后重新申请。')
             if req['kind'] in ('STAGE_ROLLBACK','BRANCH_CREATE') and not conn.execute('SELECT 1 FROM v2_stages WHERE id=? AND enabled=1',(req['target_stage'],)).fetchone():
@@ -722,7 +754,7 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
             if len(op)>1:
                 row=conn.execute('SELECT * FROM v2_skills WHERE id=? AND enabled=1',(op[1],)).fetchone()
                 if not row: raise ValueError('Skill 不存在。')
-                if user['role']=='teacher' and row['owner']!=user['id']: raise PermissionError('无权读取其他教师的 Skill。')
+                if user['role']!='teacher' or row['owner']!=user['id']: raise PermissionError('无权读取其他教师的 Skill。')
                 return dict(row,references=json.loads(row['references_json']),stage_ids=[r['stage'] for r in conn.execute('SELECT stage FROM v2_skill_stages WHERE skill=?',(row['id'],))])
             if user['role']!='teacher': raise PermissionError('读取教学 Skill 须从授权项目上下文进入。')
             return [dict(id=r['id'],name=r['name'],description=r['description'],version=r['version'],enabled=r['enabled'],activity=r['activity']) for r in conn.execute('SELECT * FROM v2_skills WHERE enabled=1 AND (owner=? OR activity IS NULL) ORDER BY name',(user['id'],))]
@@ -787,8 +819,8 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
             if user['role']!='teacher': raise PermissionError('仅负责教师可发送教学反馈。')
             content=body.get('content','').strip()
             if not content: raise ValueError('反馈内容不能为空。')
-            fid=_id('FB'); conn.execute('INSERT INTO v2_feedback VALUES(?,?,?,?,?,?,?)',(fid,branch['project'],bid,user['id'],body.get('target_ref','branch'),content,now()))
-            return {'id':fid,'created':now()}
+            fid=_id('FB'); conn.execute('INSERT INTO v2_feedback VALUES(?,?,?,?,?,?,?)',(fid,branch['project'],bid,user['id'],body.get('target_ref','branch'),content,now))
+            return {'id':fid,'created':now}
     if op[0]=='admin' and len(op)>1 and op[1]=='users':
         if user['role']!='administrator': raise PermissionError('仅管理员可管理账户。')
         if method=='GET' and len(op)==2: return [dict(id=r['id'],username=r['username'],name=r['name'],role=r['role'],enabled=bool(r['enabled'])) for r in conn.execute('SELECT u.*,s.enabled FROM users u JOIN v2_user_status s ON s.user=u.id ORDER BY u.username')]
@@ -807,6 +839,10 @@ def handle(conn, user, method, path, body, *, agent=False, agent_id=None, resear
                 if type(enabled) is not bool: raise ValueError('enabled 必须为布尔值。')
                 conn.execute('UPDATE v2_user_status SET enabled=?,updated=? WHERE user=?',(int(enabled),now,target['id']))
                 if not enabled: conn.execute('DELETE FROM sessions WHERE user=?',(target['id'],))
+            if enabled is False or (role and role!=target['role']):
+                conn.execute('UPDATE agent_identities SET revoked=? WHERE user_id=? AND revoked IS NULL',(time.time(),target['id']))
+                conn.execute('UPDATE agent_tokens SET revoked=? WHERE user_id=? AND revoked IS NULL',(time.time(),target['id']))
+                conn.execute('UPDATE research_sessions SET ended=? WHERE user_id=? AND ended IS NULL',(time.time(),target['id']))
             password=body.get('password')
             if password is not None:
                 if not isinstance(password,str) or len(password)<8: raise ValueError('新密码至少八位。')

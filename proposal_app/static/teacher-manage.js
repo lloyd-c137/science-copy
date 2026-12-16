@@ -104,10 +104,10 @@ async function loadTeacherManagePanel(tab, aid, pid) {
         f.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
     } else if (tab === 'review') {
-      const rows = await api('v2/review-requests');
+      const rows = (await api('v2/review-requests')).filter(r=>r.project===pid);
       panel.innerHTML = rows.length ? rows.map(r =>
         '<article class="panel" style="margin-bottom:12px"><div class="card-head"><div class="action-row" style="margin:0">' + manageBadge(r.kind) + manageBadge(r.status) + '</div><span class="quiet">' + esc(r.project) + '</span></div>' +
-        '<p>' + esc(r.reflection || r.reason) + '</p>' +
+        reviewSubmissionEvidence(r) +
         '<details class="fold-raw"><summary>查看申请快照</summary><pre>' + esc(JSON.stringify(JSON.parse(r.snapshot), null, 2)) + '</pre></details>' +
         (r.status === 'PENDING'
           ? '<form class="form-stack" style="margin-top:14px" data-manage-submit="decision" data-id="' + esc(r.id) + '">' +
@@ -118,6 +118,7 @@ async function loadTeacherManagePanel(tab, aid, pid) {
           : '') +
         '</article>'
       ).join('') : '<section class="panel"><p class="quiet">目前没有待处理或历史审批申请。</p></section>';
+      for (const el of panel.querySelectorAll('[data-sheet-id]')) el.ontoggle = () => showSubmission(el);
       for (const f of panel.querySelectorAll('[data-manage-submit="decision"]')) {
         const toggle = () => {
           const rejected = f.elements.decision.value === 'REJECTED';

@@ -87,6 +87,29 @@ class V2Platform(unittest.TestCase):
         self.assertEqual('新分支',research_store.get(self.conn,branch_scope,'branch-isolation')['content']['value'])
         self.assertEqual(2,len(v2_platform.context(self.conn,self.student,self.project)['branches']))
 
+    def test_active_context_reordering_and_roster_survive_restart(self):
+        aid=self.conn.execute('SELECT activity FROM projects WHERE id=?',(self.project,)).fetchone()[0]
+        path=f'/api/v2/activities/{aid}/stages'
+        stages=self.call(self.teacher,'GET',path)
+        self.call(self.teacher,'POST',path+'/'+stages[0]['id'],dict(stages[0],description='变化',requirements='补充出处'))
+        self.call(self.teacher,'POST',path+'/'+stages[-1]['id'],dict(stages[-1],position=1))
+        self.call(self.teacher,'POST',path+'/'+stages[2]['id'],dict(stages[2],enabled=False,position=3))
+        current=v2_platform.context(self.conn,self.student,self.project)['active_branch']['stages']
+        self.assertEqual('补充出处',current[0]['definition']['requirements'])
+        self.assertEqual(stages[-1]['id'],current[1]['stage'])
+        self.assertFalse(current[3]['definition']['enabled'])
+        with self.assertRaises(ValueError):
+            self.call(self.teacher,'POST',path+'/'+stages[0]['id'],dict(stages[0],enabled=False,version=2))
+        feedback={'branch_id':self.branch,'content':'请标出数据来源'}
+        self.call(self.teacher,'POST','/api/v2/feedback',feedback)
+        self.assertEqual(feedback['content'],self.call(self.student,'GET','/api/v2/feedback',feedback)[0]['content'])
+        self.conn.execute("DELETE FROM v2_activity_students WHERE student='U2'")
+        v2_platform.migrate(self.conn)
+        with self.assertRaises(PermissionError):
+            v2_platform.context(self.conn,self.student,self.project)
+        with self.assertRaises(PermissionError):
+            self.call(self.student,'GET',f'/api/v2/skills/seed-{aid}-research-proposal-coach')
+
     def test_arbitrary_stage_stale_config_and_rollback_archive(self):
         aid=self.conn.execute('SELECT activity FROM projects WHERE id=?',(self.project,)).fetchone()['activity']
         custom=self.call(self.teacher,'POST',f'/api/v2/activities/{aid}/stages',{
@@ -156,6 +179,7 @@ class V2Platform(unittest.TestCase):
         self.assertEqual(2,changed['version'])
         v2_platform.migrate(self.conn)
         current=self.conn.execute('SELECT content,version FROM v2_skills WHERE id=?',(skill['id'],)).fetchone()
+        self.assertEqual([f'{aid}-A'],[row[0] for row in self.conn.execute('SELECT stage FROM v2_skill_stages WHERE skill=?',(skill['id'],))])
         self.assertEqual(('当前教学规则 v2',2),(current['content'],current['version']))
 
     def test_parse_skill_zip_extracts_skill_and_references(self):
