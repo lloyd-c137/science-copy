@@ -165,6 +165,15 @@ class AgentConnection(unittest.TestCase):
         tools, _ = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "proposal_agent_status", "arguments": {}}}, transport_session)
         identity = json.loads(tools["result"]["content"][0]["text"])
         self.assertTrue(identity["identity_verified"])
+        agents=self.json_body(self.request("GET","/api/agents",headers={"Cookie":cookie}))
+        self.assertTrue(next(a for a in agents if a["id"]==identity["id"])["verified_at"])
+        catalog,_=mcp({"jsonrpc":"2.0","id":22,"method":"tools/list"},transport_session)
+        for tool in catalog["result"]["tools"]:
+            self.assertNotIn(tool["name"],{"proposal_read_project","proposal_submit","proposal_review"})
+            schema=tool["inputSchema"]
+            self.assertNotIn("stage_session",schema["properties"])
+            if "project_id" in schema["properties"] and tool["name"] not in {"proposal_open_research_session","proposal_discover_research_context"}:
+                self.assertIn("research_session_id",schema["required"])
 
         discovered, _ = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
             "name": "proposal_discover_research_context", "arguments": {"project_id": project}}}, transport_session)

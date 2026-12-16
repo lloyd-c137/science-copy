@@ -160,6 +160,8 @@ def init_db(path, demo=True):
         """)
         user_columns={r['name'] for r in c.execute('PRAGMA table_info(users)')}
         if 'avatar' not in user_columns: c.execute('ALTER TABLE users ADD COLUMN avatar TEXT')
+        if 'verified_at' not in {r['name'] for r in c.execute('PRAGMA table_info(agent_identities)')}:
+            c.execute('ALTER TABLE agent_identities ADD COLUMN verified_at REAL')
         grant_columns={r['name'] for r in c.execute('PRAGMA table_info(agent_sync_grants)')}
         if 'last_sync' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN last_sync REAL')
         if 'synced_count' not in grant_columns: c.execute('ALTER TABLE agent_sync_grants ADD COLUMN synced_count INTEGER NOT NULL DEFAULT 0')
@@ -486,6 +488,12 @@ def write_card(c,user,card,action,b,student_messages=None,coach=False):
 class Handler(BaseHTTPRequestHandler):
     server_version="ResearchCoach/1"
     protocol_version="HTTP/1.1"
+    def log_request(self, code='-', size='-'):
+        # Never persist OAuth parameters, private identifiers or filenames.
+        route=self.path.split('?',1)[0].split('/')[1:2]
+        group=route[0] if route and route[0] in ('api','oauth','mcp','token','authorize','healthz','readyz') else 'web'
+        self.log_message('%s %s %s', self.command, group, code)
+
     def respond(self, status, data, mime="application/json; charset=utf-8", headers=None):
         if not isinstance(data,bytes):
             data=dump(data).encode("utf-8")
@@ -722,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/agents' and not is_post:
             if self.agent_access: raise Problem(403,'请由学生本人登录后管理 Agent 授权。')
             if user['role']!='student': raise Problem(403,'Agent Connections 仅限学生账号。')
-            rows=c.execute("SELECT a.id,a.name,a.created,a.last_used,a.revoked,(SELECT json_group_array(DISTINCT value) FROM agent_tokens t,json_each(t.scopes) WHERE t.agent_id=a.id AND t.revoked IS NULL AND t.expires>?) AS scopes,(SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC",(time.time(),user['id'])).fetchall()
+            rows=c.execute("SELECT a.id,a.name,a.created,a.last_used,a.verified_at,a.revoked,(SELECT json_group_array(DISTINCT value) FROM agent_tokens t,json_each(t.scopes) WHERE t.agent_id=a.id AND t.revoked IS NULL AND t.expires>?) AS scopes,(SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC",(time.time(),user['id'])).fetchall()
             return [dict(r,scopes=json.loads(r['scopes'] or '[]')) for r in rows]
         sync_status_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-status',path)
         if sync_status_match and not is_post:
@@ -848,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not row: raise Problem(404,'研究会话不存在或已结束。')
                 active=row['branch_status']=='ACTIVE' and row['current_stage']==row['bound_stage'] and row['stage_status']=='IN_PROGRESS'
                 return {'id':row['id'],'agent_id':row['agent_id'],'student_id':row['user_id'],'project_id':row['project_id'],'branch_id':row['branch_id'],'stage_instance_id':row['stage_instance_id'],'active':active}
-            context_discovery=bool(not is_post and re.fullmatch(r'/api/v2/projects/[A-Za-z0-9_-]+/context',path))
+            context_discovery=bool(not is_post and not self.headers.get('X-Research-Session') and re.fullmatch(r'/api/v2/projects/[A-Za-z0-9_-]+/context',path))
             if context_discovery and 'research:read' not in json.loads(self.agent_access['scopes']):
                 raise Problem(403,'当前 Agent 没有研究读取授权。')
             if path not in ('/api/home','/api/me') and not context_discovery:

@@ -260,9 +260,10 @@ def create_mcp_app(db_path, origin):
         import coach_mcp
     from mcp import types
 
+    remote_excluded={"proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
+
     async def list_tools(ctx, params):
         rows = []
-        remote_excluded={"proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
         for row in coach_mcp.TOOLS:
             if row["name"] in remote_excluded:
                 continue
@@ -286,7 +287,8 @@ def create_mcp_app(db_path, origin):
             raise ValueError("Agent identity is unavailable.")
         name, arguments = params.name, params.arguments or {}
         if name == "proposal_agent_status":
-            with closing(provider.db()) as c:
+            with closing(provider.db()) as c, c:
+                c.execute("UPDATE agent_identities SET verified_at=? WHERE id=? AND user_id=? AND revoked IS NULL",(time.time(),token.agent_id,token.subject))
                 row = c.execute("SELECT a.id,a.name,a.user_id,u.name AS student,u.role,a.last_used,a.revoked FROM agent_identities a JOIN users u ON u.id=a.user_id WHERE a.id=?", (token.agent_id,)).fetchone()
             result = dict(row) if row else {}
             result["scopes"] = token.scopes
@@ -301,7 +303,7 @@ def create_mcp_app(db_path, origin):
             project=arguments.get('project_id','')
             result=remote.request('/api/v2/projects/'+project+'/context')
             return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
-        if name not in coach_mcp.SCHEMAS:
+        if name in remote_excluded or name not in coach_mcp.SCHEMAS:
             raise ValueError("Unknown teaching tool.")
         try:
             args = dict(arguments)
@@ -318,7 +320,7 @@ def create_mcp_app(db_path, origin):
     client_options = ClientRegistrationOptions(enabled=True, valid_scopes=sorted(RESEARCH_SCOPES), default_scopes=sorted(RESEARCH_SCOPES))
     revocation_options = RevocationOptions(enabled=True)
     auth_settings = AuthSettings(issuer_url=origin_url, resource_server_url=origin_url+"/mcp", validate_token_resource=True,
-        required_scopes=["research:read", "research:write"], client_registration_options=client_options, revocation_options=revocation_options)
+        required_scopes=["research:read"], client_registration_options=client_options, revocation_options=revocation_options)
     app = server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1", auth=auth_settings,
         token_verifier=ProviderTokenVerifier(provider), auth_server_provider=provider,
         custom_starlette_routes=[Route("/oauth/consent", make_consent_handler(provider), methods=["GET", "POST"])])
