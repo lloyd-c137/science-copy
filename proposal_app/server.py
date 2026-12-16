@@ -574,6 +574,9 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("INSERT INTO sessions VALUES(?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),row["id"],time.time()+7*86400))
         secure = '; Secure' if (getattr(self.server,'agent_origin',None) or self.server.plugin_origin or '').startswith('https://') else ''
         self.extra_headers={"Set-Cookie":f"coach_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800{secure}"}
+        # Browser sessions use the HttpOnly cookie. Retain the CLI login contract.
+        if self.headers.get('Origin') or self.headers.get('Sec-Fetch-Site'):
+            return dict(user=public_user(row))
         return dict(user=public_user(row),token=token)
 
     def project_url(self, pid):
@@ -869,6 +872,17 @@ class Handler(BaseHTTPRequestHandler):
                     branch_match=re.match(r'^/api/v2/projects/[A-Za-z0-9_-]+/branches/([A-Za-z0-9_-]+)(?:/|$)',path)
                 if branch_match and branch_match[1]!=agent_scope['branch_id']:
                     raise Problem(403,'研究会话不能跨分支访问。')
+                # An OAuth grant never gives the client the student's full Web session.
+                if path.startswith('/api/v2/'):
+                    permitted = (r'/api/v2/branches/[\w-]+/worksheets' if is_post else
+                        r'/api/v2/(?:feedback|projects/[\w-]+/(?:context|branches/[\w-]+/skills(?:/[\w-]+)?)|branches/[\w-]+/(?:templates|worksheets(?:/[\w-]+(?:/history)?)?))')
+                else:
+                    permitted = (r'/api/projects/[\w-]+/(?:continuity|quality|sources|files|research-(?:objects|search|check|handoff|focus|deliverable))' if is_post else
+                        r'/api/projects/[\w-]+(?:/discussions)?')
+                if not re.fullmatch(permitted,path):
+                    raise Problem(403,'此操作不在科研助理授权范围内。')
+                if path.endswith('/files') and is_post:
+                    b['material_origin']='ai_generated'
                 for key in ('branch_id','stage_instance_id'):
                     bound={'branch_id':agent_scope['branch_id'],'stage_instance_id':agent_scope['stage_instance_id']}[key]
                     if b.get(key) and b[key]!=bound:
@@ -1047,6 +1061,8 @@ class Handler(BaseHTTPRequestHandler):
             if (action in ('quality','quality-decision','progress') or (action or '').startswith('research-')) and is_post:
                 archive = self.server.project_archive.read(card, force=True)
                 student_messages = {m['id']: m['text'] for conversation in archive['conversations'] for m in conversation['messages'] if m['role'] == 'user'}
+            if not self.server.demo and action in ('search-project-files','read-project-file'):
+                raise Problem(403,'教学服务器不提供本地文件访问。')
             if action in ('search-project-files','read-project-file'):
                 if not is_post: raise Problem(405,'请提供检索或读取参数。')
                 root=self.server.workspaces.visible(card['student_id'],pid)
@@ -1057,6 +1073,8 @@ class Handler(BaseHTTPRequestHandler):
                     return project_files.read(root,b.get('path',''),b.get('offset',0),b.get('limit',12000))
                 except (OSError,ValueError,TypeError):
                     raise Problem(422,'无法读取该项目资料，请使用搜索结果中的有效路径及分页参数。')
+            if action in ('workspace','open-folder','pick-folder','review-coach') and not self.server.demo:
+                raise Problem(403,'教学服务器不提供本地桌面操作。')
             if action in ('workspace','open-folder','pick-folder'):
                 assert_role(user,'student')
                 if self.client_address[0] not in ('127.0.0.1','::1') or self.server.server_address[0] not in ('127.0.0.1','::1'):
@@ -1198,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
                     return json.loads(snapshot[0])
                 raise Problem(404,"找不到这个项目版本。")
             if is_post and action:
-                result=write_card(c,user,card,action,b,student_messages,bool(coach_session))
+                result=write_card(c,user,card,action,b,student_messages,bool(coach_session or self.agent_access))
                 result["return_url"]=self.project_url(pid)
                 result["receipt"]={"saved":True,"step":b.get("step"),"stage_complete":bool(b.get("complete") and result.get("milestone",{}).get("version")==result["version"]),
                     "complete":bool(b.get("complete") and result.get("milestone",{}).get("version")==result["version"]),
@@ -1223,6 +1241,17 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             self.mime="application/json; charset=utf-8"
             self.extra_headers={}
+            if not is_post and path=='/healthz':
+                return self.respond(200,{'status':'live'})
+            if not is_post and path=='/readyz':
+                sidecar=getattr(self.server,'agent_asgi_server',None)
+                ready=bool(sidecar and sidecar.started and self.server.agent_asgi_thread.is_alive())
+                try:
+                    with closing(sqlite3.connect(Path(self.server.db_path).resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                        ready=ready and db.execute("SELECT value FROM v2_meta WHERE key='schema_version'").fetchone()==('2',)
+                except sqlite3.Error:
+                    ready=False
+                return self.respond(200 if ready else 503,{'status':'ready' if ready else 'unavailable'})
             if not is_post and path == '/first-use.html':
                 self.send_response(302); self.send_header('Location','/agent-connections.html'); self.send_header('Cache-Control','no-store'); self.end_headers(); return
             if not is_post and path in ('/connect.html','/plugin-connect.html'):
@@ -1360,13 +1389,18 @@ def serve(path,port,host="127.0.0.1",demo=True,*,plugin_origin=None,plugin_packa
     plugin_origin = None
     if remote and demo:
         raise ValueError("校内共享请使用 --no-demo 和独立教学数据库。")
+    if remote and not agent_origin:
+        raise ValueError('共享服务必须指定 HTTPS --agent-origin。')
+    if demo and agent_origin and agent_origin.startswith('https:'):
+        raise ValueError('HTTPS 服务请使用 --no-demo 与独立数据库。')
     init_db(path,demo)
-    if remote:
+    if not demo:
         with closing(connect(path)) as conn:
             if conn.execute("SELECT 1 FROM settings WHERE key='demo' AND value='1'").fetchone() or conn.execute("SELECT 1 FROM users WHERE username IN ('student','student2','teacher') AND id IN ('U1','U2','U3')").fetchone():
                 raise ValueError("请使用没有演示账号的独立教学数据库。")
     server=ResearchHTTPServer((host,port),Handler)
     server.db_path=path
+    server.demo=demo
     server.plugin_origin = plugin_origin
     server.plugin_package = Path(plugin_package).resolve() if plugin_package else None
     server.plugin_macos_package = Path(plugin_macos_package).resolve() if plugin_macos_package else None

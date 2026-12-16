@@ -224,6 +224,18 @@ class AgentConnection(unittest.TestCase):
             self.assertEqual(("agent", identity["id"], research_session["id"]), tuple(row))
             other_branch = conn.execute("SELECT id FROM v2_branches WHERE project=? AND id<>? LIMIT 1", (project, branch["id"])).fetchone()
 
+        scoped={**auth_header,"X-Research-Session":research_session["id"]}
+        for action in ("reset","workspace","progress"):
+            self.assertEqual(403,self.request("POST",f"/api/projects/{project}/{action}",headers=scoped,body={})[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("UPDATE agent_tokens SET scopes=? WHERE kind='access' AND agent_id=?",(json.dumps(["research:read"]),identity["id"]))
+        read_only,_=mcp({"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"proposal_get_context","arguments":{
+            "project_id":project,"research_session_id":research_session["id"]}}},transport_session)
+        self.assertIn(branch["id"],read_only["result"]["content"][0]["text"])
+        self.assertEqual(403,self.request("POST",f"/api/v2/branches/{branch['id']}/worksheets",headers=scoped,body={})[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("UPDATE agent_tokens SET scopes=? WHERE kind='access' AND agent_id=?",(json.dumps(["research:read","research:write"]),identity["id"]))
+
         # Agent cannot switch branches or submit the student's formal branch request.
         if other_branch:
             blocked = self.request("GET", f"/api/v2/branches/{other_branch[0]}/worksheets",

@@ -67,7 +67,10 @@ def _dump(value):
 
 def migrate(conn):
     """Idempotently seed a Main Branch and preserve old student progress as unverified."""
-    conn.executescript(SCHEMA)
+    # executescript implicitly commits the caller's pending roster changes.
+    for statement in SCHEMA.split(';'):
+        if statement.strip():
+            conn.execute(statement)
     worksheet_columns={r['name'] for r in conn.execute('PRAGMA table_info(v2_worksheets)')}
     for name,declaration in {'created_by_type':"TEXT NOT NULL DEFAULT 'human'",'created_by_agent':'TEXT','created_research_session':'TEXT'}.items():
         if name not in worksheet_columns: conn.execute(f'ALTER TABLE v2_worksheets ADD COLUMN {name} {declaration}')

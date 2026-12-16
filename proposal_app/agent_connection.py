@@ -260,7 +260,7 @@ def create_mcp_app(db_path, origin):
         import coach_mcp
     from mcp import types
 
-    remote_excluded={"proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
+    remote_excluded={"proposal_recheck","proposal_search_project_files","proposal_read_project_file","proposal_guide","proposal_read_project","proposal_submit","proposal_revise","proposal_reflect","proposal_reply","proposal_upload","proposal_open_material","proposal_pending","proposal_read_pending","proposal_discard_pending","proposal_retry"}
 
     async def list_tools(ctx, params):
         rows = []
@@ -312,8 +312,10 @@ def create_mcp_app(db_path, origin):
                 args["stage_session"] = "remote"
             result = coach_mcp.run_tool(name, args, client=RemoteClient(origin, token.token, research_session_id))
             return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))])
-        except Exception as exc:
+        except coach_mcp.ToolError as exc:
             return types.CallToolResult(content=[types.TextContent(type="text", text=str(exc))], isError=True)
+        except Exception:
+            return types.CallToolResult(content=[types.TextContent(type="text", text="操作未确认，请重新读取项目状态。")], isError=True)
 
     server = Server("proposal-research-tutor", on_list_tools=list_tools, on_call_tool=call_tool)
     origin_url = origin.rstrip("/")
@@ -361,14 +363,26 @@ def create_mcp_app(db_path, origin):
 class RemoteClient:
     """Small adapter that reuses coach_mcp tool semantics over the first-party API."""
     def __init__(self, origin, access_token, research_session_id=""):
-        from .coach_mcp import Client
+        if __package__:
+            from .coach_mcp import Client
+        else:
+            from coach_mcp import Client
         self._client = Client(origin, access_token)
         self.research_session_id = research_session_id
         self.remote_agent = True
     def request(self, path, body=None, binary=False):
         return self._client.request(path, body, binary=binary, research_session_id=self.research_session_id)
     def write(self, path, body):
-        return self._client.write(path, body, research_session_id=self.research_session_id)
+        # No shared desktop retry journal on the server. Retry with the original request_id.
+        if __package__:
+            from . import context_archive
+        else:
+            import context_archive
+        result = self.request(path, body)
+        receipt = context_archive.receipt(result)
+        if isinstance(receipt, dict) and 'next_read' in receipt:
+            receipt['next_read'] = '请使用 proposal_get_context 核对当前研究阶段。'
+        return receipt
     def session_scope(self, project):
         return self.request("/api/agent/research-sessions/" + self.research_session_id)
     def __getattr__(self, name):

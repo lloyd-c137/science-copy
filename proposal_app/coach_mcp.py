@@ -99,7 +99,7 @@ class Client:
             if exc.code in (502, 503, 504):
                 raise Offline("教学服务暂不可用。") from exc
             if exc.code == 401:
-                message += " 请在本机重新运行 connect 登录。"
+                message += " 请让学生本人在连接页重新授权。"
             raise ToolError(message) from exc
         except (URLError, TimeoutError, ConnectionError) as exc:
             raise Offline("暂时无法连接教学服务。") from exc
