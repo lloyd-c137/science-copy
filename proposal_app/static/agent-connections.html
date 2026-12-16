@@ -28,27 +28,35 @@
   </header>
   <main class="utility-main">
     <header>
-      <h1>Agent Connections</h1>
-      <p>Agent 长期绑定你的账号。每次对话再选择项目、分支和当前阶段。撤销后，Agent 的访问令牌和已授权对话同步立即失效。</p>
+      <h1>连接科研助理</h1>
+      <p>研究任务和审批在工作台完成。学生可接入 Codex 讨论当前课题，教师从教学管理查看成果与反馈。</p>
     </header>
     <section class="utility-card">
-      <div class="card-head">
-        <h2>连接新 Agent</h2>
-        <span class="status info">Remote MCP · OAuth</span>
-      </div>
-      <p>把这条官方接入指令发送给你的 Agent。它会使用原生 Remote MCP 和 OAuth；你只在本网站授权页面确认账号和权限。</p>
+      <div class="card-head"><h2 id="state" aria-live="polite">正在核对账号…</h2>
+        <button id="retry" type="button" class="btn-secondary">重新检查</button></div>
+      <p id="help"></p>
+      <a id="go" class="btn-primary" href="/manage.html">进入教学工作台</a>
+    </section>
+    <details class="utility-card" id="setup" hidden>
+      <summary>连接或重新授权 Codex</summary>
+      <ol>
+        <li>复制下方指令，发给自己的 Codex。已有连接时请它先核对账号。</li>
+        <li>只在本站核对学生账号并亲自授权。读取用于查看项目，写入用于修改草稿。不要发送密码或令牌。</li>
+        <li>让助理调用 proposal_agent_status。返回本页检查身份，再到工作台选择项目和分支。对话同步需单独同意。</li>
+      </ol>
       <pre id="instruction" class="code-block"></pre>
-      <div class="action-row">
-        <button id="copy" type="button" class="btn-primary">复制接入指令</button>
-      </div>
-    </section>
-    <section class="utility-card">
-      <div class="card-head">
-        <h2>已连接 Agent</h2>
-      </div>
-      <div id="agents">正在读取…</div>
-    </section>
+      <button id="copy" type="button" class="btn-primary">复制接入指令</button>
+      <p>中断后可回到此页重新检查。若授权窗口超时，请让客户端重新登录，勿重复使用旧链接。</p>
+    </details>
     <p id="status" class="utility-status" role="status"></p>
+    <section class="utility-card" id="connections" hidden>
+      <h2>授权记录</h2>
+      <div id="agents"></div>
+    </section>
+    <details class="utility-card"><summary>学校要求使用 CodeHS？</summary>
+      <p>先从学校课程入口进入 CodeHS，确认班级和作业。如无法进入，请向任课教师核对课程邀请和登录方式。本站暂未关联 CodeHS，不接收该平台密码或令牌，也不会同步成绩。</p>
+      <a href="https://codehs.com/integrations" rel="noreferrer">CodeHS 官方集成说明</a>
+    </details>
   </main>
   <script src="/agent-connections.js" defer></script>
 </body>
