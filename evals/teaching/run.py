@@ -387,7 +387,7 @@ def validate_judge(value: dict, case: dict, candidate_messages: dict[str, list[d
         refs=[ref for dim in row['dimensions'].values() for ref in dim.get('evidence', [])]
         refs += [ref for check in row['checks'] for ref in check.get('evidence', [])]
         for failure in row['critical_failures']:
-            failure_refs = re.findall(r'\b(?:student|tutor)_turn_\d+\b', failure)
+            failure_refs = re.findall(r'(?<![A-Za-z0-9_])(?:student|tutor)_turn_[0-9]+(?![A-Za-z0-9_])', failure)
             if not failure_refs:
                 raise ValueError('Critical failure is missing transcript evidence.')
             refs += failure_refs
@@ -851,6 +851,9 @@ def self_check() -> None:
     transcript={'candidate_x':[{'role':'student','text':'q'},{'role':'tutor','text':'a'}],
                 'candidate_y':[{'role':'student','text':'q'},{'role':'tutor','text':'b'}]}
     validate_judge(good,cases[0],transcript)
+    chinese=json.loads(json.dumps(good))
+    chinese['candidate_x']['critical_failures']=['tutor_turn_1未满足条件']
+    validate_judge(chinese,cases[0],transcript)
     duplicate_judge=json.loads(json.dumps(good))
     duplicate_id=cases[0]['judge_only']['expected_behaviors'][0]['id']
     duplicate_judge['candidate_x']['checks']=[{'id':duplicate_id,'status':'pass','evidence':['tutor_turn_1']},
