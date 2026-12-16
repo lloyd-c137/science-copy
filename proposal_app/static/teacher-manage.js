@@ -107,7 +107,7 @@ async function loadTeacherManagePanel(tab, aid, pid) {
       const rows = (await api('v2/review-requests')).filter(r=>r.project===pid);
       panel.innerHTML = rows.length ? rows.map(r =>
         '<article class="panel" style="margin-bottom:12px"><div class="card-head"><div class="action-row" style="margin:0">' + manageBadge(r.kind) + manageBadge(r.status) + '</div><span class="quiet">' + esc(r.project) + '</span></div>' +
-        reviewEvidence(r) +
+        reviewSubmissionEvidence(r) +
         '<details class="fold-raw"><summary>查看申请快照</summary><pre>' + esc(JSON.stringify(JSON.parse(r.snapshot), null, 2)) + '</pre></details>' +
         (r.status === 'PENDING'
           ? '<form class="form-stack" style="margin-top:14px" data-manage-submit="decision" data-id="' + esc(r.id) + '">' +

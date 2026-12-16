@@ -107,6 +107,16 @@ async function main(){
     assert.deepEqual(next.requests.map(x=>x.status),['APPROVED','REJECTED']);
     await s.waitForSelector('#sheet-area section');
     await shot(s,'05-next');
+    // The homepage also loads the legacy evidence formatter. Verify both revisions there.
+    await t.goto('/');
+    await t.getByText('审阅与学情',{exact:true}).first().click();
+    await t.locator('[data-action=manage-tab][data-key=review]').first().click();
+    await t.selectOption('#tm-project',pid);
+    for(const [version,text] of [[1,'午间东侧'],[2,'周一中午']]){
+      const item=t.locator('[data-version="'+version+'"][data-sheet-id]');
+      await item.locator('summary').click();
+      await item.locator('pre').filter({hasText:text}).waitFor();
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS onboarding (status fixtures), live worksheet v1/v2, reject, revise, resubmit, approve, next stage');
   }finally{await browser.close()}

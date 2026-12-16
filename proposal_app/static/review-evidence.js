@@ -10,7 +10,7 @@ async function showSubmission(details){
     details.dataset.loaded='1';
   }catch{out.textContent='无法核实该次提交的成果，请收起后重试。'}
 }
-function reviewEvidence(r){
+function reviewSubmissionEvidence(r){
   const snap=JSON.parse(r.snapshot);
   const title=snap.name||'申请记录';
   return `<h3>${esc(title)}</h3><p>${esc(snap.requirements)}</p>
