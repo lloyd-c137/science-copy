@@ -173,8 +173,11 @@ def run_model(prompt: str, *, model: str, effort: str, timeout: int, deny_paths:
             args += ['--output-schema', str(schema_path)]
         args += ['-o', str(out), '-']
         started = time.monotonic()
-        result = subprocess.run(args, input=prompt, text=True, capture_output=True, timeout=timeout,
-                                check=False, env=env, cwd=work)
+        try:
+            result = subprocess.run(args, input=prompt, text=True, capture_output=True, timeout=timeout,
+                                    check=False, env=env, cwd=work)
+        except subprocess.TimeoutExpired:
+            return {'ok':False,'error':'timeout','latency_ms':round((time.monotonic()-started)*1000)}
         elapsed_ms = round((time.monotonic() - started) * 1000)
         if result.returncode or not out.is_file():
             # Do not expose CLI diagnostics: providers may include request metadata.
@@ -196,10 +199,14 @@ def parse_events(text: str) -> dict:
         kind = str(row.get('type', '')).lower()
         if any(x in kind for x in ('tool', 'command_execution', 'function_call')) and any(x in kind for x in ('start', 'call', 'item')):
             calls += 1
+        if kind == 'item.completed' and (row.get('item') or {}).get('type') in ('command_execution','mcp_tool_call','web_search','file_change'):
+            calls += 1
         payload = row.get('payload') or {}
         usage = payload.get('usage') or row.get('usage')
         if isinstance(usage, dict):
             total = usage.get('total_tokens') or usage.get('total_token_count')
+            if total is None and all(isinstance(usage.get(k), int) for k in ('input_tokens','output_tokens')):
+                total = usage['input_tokens'] + usage['output_tokens']
             if isinstance(total, int):
                 tokens = total
     return {'tokens': tokens, 'tool_calls': calls}
@@ -387,21 +394,11 @@ def validate_judge(value: dict, case: dict, candidate_messages: dict[str, list[d
         if any(not isinstance(ref, str) or not re.fullmatch(r'(?:student|tutor)_turn_\d+', ref) for ref in refs):
             raise ValueError('Judge evidence reference is not a transcript turn.')
         if candidate_messages is not None:
-            for slot in ('candidate_x', 'candidate_y'):
-                if slot not in candidate_messages:
-                    raise ValueError('Candidate transcript evidence was not provided for validation.')
-                available = set()
-                counts = {'student': 0, 'tutor': 0}
-                for message in candidate_messages[slot]:
-                    role = message.get('role')
-                    if role in counts:
-                        counts[role] += 1
-                        available.add(f'{role}_turn_{counts[role]}')
-                slot_refs=[ref for dim in row['dimensions'].values() for ref in dim.get('evidence', [])]
-                slot_refs += [ref for check in row['checks'] for ref in check.get('evidence', [])]
-                slot_refs += [ref for failure in row['critical_failures'] for ref in re.findall(r'\b(?:student|tutor)_turn_\d+\b', failure)]
-                if any(ref not in available for ref in slot_refs):
-                    raise ValueError(f'Judge evidence reference does not exist in {slot} transcript.')
+            if name not in candidate_messages:
+                raise ValueError('Candidate transcript evidence was not provided for validation.')
+            available = set(transcript_evidence_ids(candidate_messages[name]))
+            if any(ref not in available for ref in refs):
+                raise ValueError(f'Judge evidence reference does not exist in {name} transcript.')
 
 
 def judge_pair(case: dict, pair: dict, *, model: str, effort: str, timeout: int, replicate: int, attempt: int, deny_paths: list[Path], rubric: dict) -> dict:
@@ -513,6 +510,11 @@ def execute(args) -> Path:
     if args.private_data:
         deny_paths = [Path.home(), output_root, data_root, rubric_path_value.parent]
         verify_file_isolation(deny_paths)
+    if args.compare_seed:
+        if args.private_data or any(c['data_kind']!='synthetic' for c in cases) or not args.skill_dir:
+            raise ValueError('Seed comparison requires a synthetic dataset and a candidate.')
+        deny_paths = [Path.home(), ROOT, output_root]
+        verify_file_isolation(deny_paths)
     calls = sum(min(c['limits']['max_turns'], args.turns) * 2 + 1 for c in cases) * args.repeats
     if not args.allow_model_calls or args.max_model_calls < calls:
         raise ValueError(f'This run requires up to {calls} model calls; pass --allow-model-calls and an adequate --max-model-calls.')
@@ -528,10 +530,15 @@ def execute(args) -> Path:
         raise ValueError('--skill-dir must contain SKILL.md.')
     skill_paths = [skill_path, *sorted((skill_dir / 'references').glob('*.md'))]
     skill_files = {str(p.relative_to(ROOT)):p.read_text('utf-8') for p in skill_paths}
+    baseline = {str(p.relative_to(ROOT)):p.read_text('utf-8') for p in [SKILL,*REFS]} if args.compare_seed else {}
+    if args.compare_seed:
+        if len(skill_files)!=1:
+            raise ValueError('This paired comparison holds Seed references constant.')
+        skill_files.update({str(p.relative_to(ROOT)):p.read_text('utf-8') for p in REFS})
     prompt_hashes={}
     for case in cases:
         first=[{'role':'student','text':case['visible']['initial_message']}]
-        prompt_hashes[case['case_id']]={'A':digest(tutor_prompt(case,first,with_skill=False,skill_files=skill_files).encode()),
+        prompt_hashes[case['case_id']]={'A':digest(tutor_prompt(case,first,with_skill=bool(baseline),skill_files=baseline).encode()),
                                         'B':digest(tutor_prompt(case,first,with_skill=True,skill_files=skill_files).encode())}
     workflow_cases = {c['case_id']:c['judge_only']['workflow'] for c in cases if c.get('evaluation_mode') == 'workflow_adherence'}
     workflow_metrics = {}
@@ -549,6 +556,10 @@ def execute(args) -> Path:
                 'turns': args.turns, 'repeats': args.repeats, 'call_cap': args.max_model_calls, 'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                 'temperature': 'not exposed by selected Codex CLI', 'seed': 'not exposed by selected Codex CLI', 'external_data_authorized': bool(args.allow_external_data_processing),
                 'workflow_cases': workflow_cases, 'workflow_metrics': workflow_metrics}
+    if args.compare_seed:
+        manifest.update(arm_labels={'A':'B Original Seed','B':'C Optimized'}, baseline_snapshot=skill_snapshot(),timeout=args.timeout)
+    if not re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*', manifest['run_id']):
+        raise ValueError('Invalid run ID.')
     run_dir = output_root / manifest['run_id']
     run_dir.mkdir(mode=0o700)
     os.chmod(run_dir, 0o700)
@@ -561,9 +572,18 @@ def execute(args) -> Path:
     sessions = []
     schedule = [(c, r, arm) for c in cases for r in range(1, args.repeats + 1) for arm in ('A','B')]
     random.SystemRandom().shuffle(schedule)
-    for case, replicate, arm in schedule:
-        sessions.append(play(case, arm, replicate, model=args.model, effort=args.effort, timeout=args.timeout, turns=args.turns, skill_files=skill_files, deny_paths=deny_paths))
-        write_jsonl(run_dir / 'sessions.jsonl', sessions)
+    def play_one(entry):
+        case, replicate, arm = entry
+        files = baseline if arm=='A' and baseline else skill_files
+        session = play(case, 'B' if baseline else arm, replicate, model=args.model, effort=args.effort,
+                       timeout=args.timeout, turns=args.turns, skill_files=files, deny_paths=deny_paths)
+        session['arm'] = arm
+        return session
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4 if baseline else 1) as pool:
+        for session in pool.map(play_one, schedule):
+            sessions.append(session)
+            write_jsonl(run_dir / 'sessions.jsonl', sessions)
     judges = []
     for case in cases:
         for replicate in range(1, args.repeats + 1):
@@ -595,6 +615,8 @@ def report(run_dir: Path, manifest: dict, rows: list[dict]) -> None:
              f"- Rubric: v{manifest.get('rubric_version', 'unknown')}; SHA-256 {manifest.get('rubric_sha256', 'not captured')}",
              f"- Skill snapshot: `{skill_label}`; SHA-256 files: {len(manifest['skill_snapshot'])}", '- Judge: automated, uncalibrated; human review not performed.',
              '- Evidence: Tutor behavior on the supplied cases only; no claim about student learning outcomes.', '', '## Supplementary eight-dimension results', '']
+    if manifest.get('arm_labels'):
+        lines.insert(2, 'Internal A = Original Seed (B), internal B = Optimized (C). Both include the same references.')
     invalid_first=sum(1 for row in rows if row.get('attempt',1)==1 and row.get('status')=='invalid_judge_json')
     invalid_retry=sum(1 for row in rows if row.get('attempt',1)>1 and row.get('status')=='invalid_judge_json')
     retried=sum(1 for row in rows if row.get('attempt',1)>1 and row.get('status')=='complete')
@@ -870,6 +892,7 @@ def main() -> None:
     r.add_argument('--model', default='gpt-6-luna'); r.add_argument('--effort', choices=('low','medium','high','xhigh'), default='high')
     r.add_argument('--turns', type=int, default=3); r.add_argument('--repeats', type=int, default=1); r.add_argument('--timeout', type=int, default=180)
     r.add_argument('--run-id'); sub.add_parser('self-check')
+    r.add_argument('--compare-seed', action='store_true', help='Compare Seed vs candidate with identical Seed references (internal slots A/B).')
     r.add_argument('--skill-dir', help='Repository-local directory containing a candidate SKILL.md and optional references/.')
     j=sub.add_parser('resume-judge'); j.add_argument('--run-dir',required=True); j.add_argument('--dataset',required=True); j.add_argument('--rubric')
     j.add_argument('--allow-model-calls',action='store_true'); j.add_argument('--max-model-calls',type=int,default=0); j.add_argument('--timeout',type=int,default=180)
