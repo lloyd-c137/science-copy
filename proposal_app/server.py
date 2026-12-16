@@ -523,6 +523,9 @@ class Handler(BaseHTTPRequestHandler):
         self.token_hash=hashlib.sha256(token.encode()).hexdigest()
         self.agent_access=None
         agent=c.execute("SELECT t.*,a.revoked AS agent_revoked FROM agent_tokens t JOIN agent_identities a ON a.id=t.agent_id JOIN v2_user_status x ON x.user=t.user_id AND x.enabled=1 WHERE t.token_hash=? AND t.kind='access' AND t.revoked IS NULL AND t.expires>? AND a.revoked IS NULL",(self.token_hash,time.time())).fetchone()
+        if agent and (agent['resource']!=getattr(self.server,'agent_origin','')+'/mcp'
+                      or 'research:read' not in json.loads(agent['scopes'])):
+            raise Problem(401,'当前授权不适用于此服务。')
         if agent:
             self.agent_access=dict(agent)
             row=c.execute("SELECT u.* FROM users u WHERE u.id=?",(agent['user_id'],)).fetchone()
@@ -541,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         row=c.execute("SELECT rs.*,b.status AS branch_status,b.current_stage,si.stage AS bound_stage,si.status AS stage_status,s.position AS stage_position FROM research_sessions rs JOIN v2_branches b ON b.id=rs.branch_id AND b.project=rs.project_id JOIN v2_stage_instances si ON si.id=rs.stage_instance_id AND si.branch=rs.branch_id JOIN v2_stages s ON s.id=si.stage WHERE rs.id=? AND rs.agent_id=? AND rs.user_id=? AND rs.ended IS NULL",(sid,self.agent_access['agent_id'],self.agent_access['user_id'])).fetchone()
         if not row: raise Problem(403,'研究会话不存在、已结束，或不属于当前 Agent。')
+        try:
+            v2_platform.project_scope(c,{'id':row['user_id'],'role':'student'},row['project_id'])
+        except PermissionError as exc:
+            raise Problem(403,'该项目已不在当前授权范围内。') from exc
         active=(row['branch_status']=='ACTIVE' and row['current_stage']==row['bound_stage'] and row['stage_status']=='IN_PROGRESS')
         if write and not active: raise Problem(409,'研究会话绑定的阶段或分支已失效；请读取新上下文并开启新会话。')
         if write and 'research:write' not in json.loads(self.agent_access['scopes']): raise Problem(403,'当前 Agent 没有研究写入授权。')
@@ -580,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
         return dict(user=public_user(row),token=token)
 
     def project_url(self, pid):
-        origin = self.server.plugin_origin or f'http://127.0.0.1:{self.server.server_port}'
+        origin = getattr(self.server,'agent_origin',None) or self.server.plugin_origin or f'http://127.0.0.1:{self.server.server_port}'
         return f'{origin}/?project={pid}'
 
     def api(self,c,path,b,is_post):
@@ -857,6 +864,7 @@ class Handler(BaseHTTPRequestHandler):
             if match and not is_post:
                 row=c.execute("SELECT rs.*,b.status AS branch_status,b.current_stage,si.stage AS bound_stage,si.status AS stage_status FROM research_sessions rs JOIN v2_branches b ON b.id=rs.branch_id AND b.project=rs.project_id JOIN v2_stage_instances si ON si.id=rs.stage_instance_id AND si.branch=rs.branch_id WHERE rs.id=? AND rs.agent_id=? AND rs.user_id=? AND rs.ended IS NULL",(match[1],self.agent_access['agent_id'],user['id'])).fetchone()
                 if not row: raise Problem(404,'研究会话不存在或已结束。')
+                v2_platform.project_scope(c,user,row['project_id'])
                 active=row['branch_status']=='ACTIVE' and row['current_stage']==row['bound_stage'] and row['stage_status']=='IN_PROGRESS'
                 return {'id':row['id'],'agent_id':row['agent_id'],'student_id':row['user_id'],'project_id':row['project_id'],'branch_id':row['branch_id'],'stage_instance_id':row['stage_instance_id'],'active':active}
             context_discovery=bool(not is_post and not self.headers.get('X-Research-Session') and re.fullmatch(r'/api/v2/projects/[A-Za-z0-9_-]+/context',path))

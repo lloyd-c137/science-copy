@@ -236,6 +236,11 @@ class AgentConnection(unittest.TestCase):
         with closing(server.connect(self.db)) as conn,conn:
             conn.execute("UPDATE agent_tokens SET scopes=? WHERE kind='access' AND agent_id=?",(json.dumps(["research:read","research:write"]),identity["id"]))
 
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("DELETE FROM v2_activity_students WHERE student='U2' AND activity=?",(activity,))
+        self.assertEqual(403,self.request("GET",f"/api/v2/branches/{branch['id']}/worksheets",headers=scoped)[0])
+        with closing(server.connect(self.db)) as conn,conn:
+            conn.execute("INSERT INTO v2_activity_students VALUES(?,?,?)",(activity,'U2','test'))
         # Agent cannot switch branches or submit the student's formal branch request.
         if other_branch:
             blocked = self.request("GET", f"/api/v2/branches/{other_branch[0]}/worksheets",
@@ -394,6 +399,7 @@ class AgentConnection(unittest.TestCase):
         wrong_audience = self.request("POST", "/mcp", headers={"Authorization": "Bearer " + access,
             "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}, body={"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
         self.assertEqual(401, wrong_audience[0])
+        self.assertEqual(401,self.request("GET","/api/home",headers=auth_header)[0])
         with closing(server.connect(self.db)) as conn, conn:
             conn.execute("UPDATE agent_tokens SET resource=? WHERE token_hash=?", (self.origin + "/mcp", token_hash))
 

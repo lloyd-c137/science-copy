@@ -15,6 +15,11 @@ async function main(){
     assert.equal((await (await page.request.get('/api/me')).json()).demo,true);
     await page.goto('/manage.html');
     await page.fill('[name=username]',username);
+    if(username==='student'){
+      await page.fill('[name=password]','invalid-test-input');
+      await page.click('form[data-submit=login] button');
+      await page.getByText('账号或密码不正确。',{exact:true}).waitFor();
+    }
     await page.fill('[name=password]',password);
     await page.click('form[data-submit=login] button');
     await page.waitForSelector('#project');

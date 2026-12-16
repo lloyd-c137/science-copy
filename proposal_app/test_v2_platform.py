@@ -179,6 +179,7 @@ class V2Platform(unittest.TestCase):
         self.assertEqual(2,changed['version'])
         v2_platform.migrate(self.conn)
         current=self.conn.execute('SELECT content,version FROM v2_skills WHERE id=?',(skill['id'],)).fetchone()
+        self.assertEqual([f'{aid}-A'],[row[0] for row in self.conn.execute('SELECT stage FROM v2_skill_stages WHERE skill=?',(skill['id'],))])
         self.assertEqual(('当前教学规则 v2',2),(current['content'],current['version']))
 
     def test_parse_skill_zip_extracts_skill_and_references(self):
