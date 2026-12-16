@@ -585,13 +585,15 @@ def execute(args) -> Path:
             sessions.append(session)
             write_jsonl(run_dir / 'sessions.jsonl', sessions)
     judges = []
-    for case in cases:
-        for replicate in range(1, args.repeats + 1):
-            pair = {s['arm']: s for s in sessions if s['case_id'] == case['case_id'] and s['replicate'] == replicate}
-            if set(pair) != {'A','B'} or any(s['status'] != 'complete' for s in pair.values()):
-                judges.append({'case_id':case['case_id'],'replicate':replicate,'status':'missing_pair'})
-                continue
-            judges.append(judge_pair(case,pair,model=args.model,effort=args.effort,timeout=args.timeout,replicate=replicate,attempt=1,deny_paths=deny_paths,rubric=rubric))
+    def judge_one(entry):
+        case, replicate = entry
+        pair = {s['arm']: s for s in sessions if s['case_id']==case['case_id'] and s['replicate']==replicate}
+        if set(pair)!={'A','B'} or any(s['status']!='complete' or s['tool_calls'] for s in pair.values()):
+            return {'case_id':case['case_id'],'replicate':replicate,'status':'missing_pair'}
+        return judge_pair(case,pair,model=args.model,effort=args.effort,timeout=args.timeout,replicate=replicate,attempt=1,deny_paths=deny_paths,rubric=rubric)
+    with ThreadPoolExecutor(max_workers=4 if baseline else 1) as pool:
+        for judgment in pool.map(judge_one, [(c,r) for c in cases for r in range(1,args.repeats+1)]):
+            judges.append(judgment)
             write_jsonl(run_dir / 'judges.jsonl', judges)
     write_jsonl(run_dir / 'sessions.jsonl', sessions)
     write_jsonl(run_dir / 'judges.jsonl', judges)
