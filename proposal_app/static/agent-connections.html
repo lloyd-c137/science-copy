@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Agent Connections · 开题手记</title>
+  <title>连接 Codex · 开题手记</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/craft.css">
@@ -16,48 +16,73 @@
     .sync-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
     .sync-fields label { display: grid; gap: 6px; font-size: 13px; color: var(--ink); }
     @media (max-width: 680px) { .sync-fields { grid-template-columns: 1fr; } }
+    #help { margin:14px 0 20px; }
+    #connections { margin-top:14px; }
+    #start { display:flex; flex-wrap:wrap; align-items:center; gap:18px; }
+    #state { font-size:16px; font-weight:600; margin:0; }
+    #setup summary, #connections summary { cursor:pointer; font-weight:600; }
+    #setup li, #setup p { line-height:1.8; margin:10px 0; }
+    #setup details { padding:14px 0; border-top:1px solid var(--line); }
+    #setup details:last-child { padding-bottom:0; }
+    #setup dt { margin-top:16px; font-weight:600; }
+    #setup dd { margin:4px 0; }
+    #request:not(:empty) { margin-top:18px; }
+    #agents { margin-top:16px; }
+    .utility-main a:not(.btn-primary), #retry { color:var(--accent); }
+    #retry { background:none; border:0; cursor:pointer; }
+    #status:empty { display:none; }
   </style>
 </head>
 <body>
   <header class="site-mast">
     <a href="/" class="site-brand"><img src="/mark.svg" width="26" height="26" alt="">开题手记</a>
-    <div class="site-mast-actions">
-      <a class="btn-secondary" href="/manage.html">教学管理</a>
-      <a class="site-back" href="/">返回工作台</a>
-    </div>
+    <a href="/manage.html" class="site-back">教学工作台</a>
   </header>
   <main class="utility-main">
-    <header>
-      <h1>连接科研助理</h1>
-      <p>研究任务和审批在工作台完成。学生可接入 Codex 讨论当前课题，教师从教学管理查看成果与反馈。</p>
-    </header>
+    <header><h1>与 AI 导师讨论</h1></header>
     <section class="utility-card">
       <div class="card-head"><h2 id="state" aria-live="polite">正在核对账号…</h2>
-        <button id="retry" type="button" class="btn-secondary">重新检查</button></div>
+        <button id="retry" type="button">重新检查</button></div>
       <p id="help"></p>
-      <a id="go" class="btn-primary" href="/manage.html">进入教学工作台</a>
+      <div id="start">
+        <button id="launch" class="btn-primary" type="button" hidden>在 Codex 中开始 ↗</button>
+        <a id="go" href="/manage.html" hidden>进入教学工作台</a>
+      </div>
+      <div id="request" role="status"></div>
     </section>
-    <details class="utility-card" id="setup" hidden>
-      <summary>连接或重新授权 Codex</summary>
+    <details class="utility-card" id="setup">
+      <summary>首次使用与常见问题</summary>
       <ol>
-        <li>复制下方指令，发给自己的 Codex。已有连接时请它先核对账号。</li>
-        <li>只在本站核对学生账号并亲自授权。读取用于查看项目，写入用于修改草稿。不要发送密码或令牌。</li>
-        <li>让助理调用 proposal_agent_status。返回本页检查身份，再到工作台选择项目和分支。对话同步需单独同意。</li>
+        <li><b>打开 Codex</b>　登录开题手记的学生账号，点击上方按钮，允许浏览器打开应用。部分版本显示“打开 ChatGPT”。</li>
+        <li><b>发送消息</b>　在 Codex 新对话中检查预填内容，点击发送。</li>
+        <li><b>确认授权</b>　如有提示，在学校网站核对账号和权限，亲自点击“授权”。回到 Codex 继续讨论。</li>
       </ol>
-      <pre id="instruction" class="code-block"></pre>
-      <button id="copy" type="button" class="btn-primary">复制接入指令</button>
-      <p>中断后可回到此页重新检查。若授权窗口超时，请让客户端重新登录，勿重复使用旧链接。</p>
+      <details><summary>还没有安装或登录 Codex</summary>
+        <p>从 <a href="https://learn.chatgpt.com/docs/app" target="_blank" rel="noopener noreferrer">OpenAI 官方页面</a> 下载适合 Mac 或 Windows 的应用，安装并登录，打开 Codex。回到本页点击“在 Codex 中开始”。</p>
+      </details>
+      <details id="fallback"><summary>没打开应用，或没有看到预填消息</summary>
+        <p>若取消了打开请求，可再点一次。也可手动打开 Codex，新建对话，粘贴并发送下方按钮复制的消息。</p>
+        <button class="btn-secondary" id="copy" disabled>复制接入指令</button>
+        <div id="copied" role="status"></div>
+      </details>
+      <details><summary>授权中断、换了电脑或找不到研究任务</summary>
+        <dl>
+          <dt>没有完成授权，或曾经拒绝</dt><dd>回到 Codex 查看提示。想继续时，重新点击本页按钮并发送消息，不要重复使用旧授权页。</dd>
+          <dt>已连接，为什么看不到任务？</dt><dd>核对 Codex 确认的学生账号与工作台是否一致。若工作台也没有项目，请联系教师。若刚完成接入，按提示新开对话后再试。</dd>
+          <dt>换账号、换电脑或授权过期</dt><dd>“已连接”指账号已有有效授权，不代表每台电脑都已配置。先确认本页登录的是正确账号，在新设备上再次发送接入消息。如账号不符，先停止讨论，撤销旧授权后重新连接。</dd>
+          <dt>如何撤销？</dt><dd>展开下方授权记录，选择对应客户端，点击“撤销授权”。这也会停用它的对话同步，已保存的研究成果保留。</dd>
+          <dt>如何继续原研究？</dt><dd>从教学工作台选定研究分支后点击“在 Codex 中开始”。新对话会读取已保存进度，无法恢复未保存的本地聊天。对话同步另行选择，不影响接入。</dd>
+        </dl>
+      </details>
+      <details><summary>学校课程使用 CodeHS</summary><p>请从学校课程入口进入 CodeHS。本站不收集 CodeHS 密码，也不会同步成绩。</p></details>
     </details>
     <p id="status" class="utility-status" role="status"></p>
-    <section class="utility-card" id="connections" hidden>
-      <h2>授权记录</h2>
+    <details class="utility-card" id="connections" hidden>
+      <summary>授权记录与可选的对话同步</summary>
       <div id="agents"></div>
-    </section>
-    <details class="utility-card"><summary>学校要求使用 CodeHS？</summary>
-      <p>先从学校课程入口进入 CodeHS，确认班级和作业。如无法进入，请向任课教师核对课程邀请和登录方式。本站暂未关联 CodeHS，不接收该平台密码或令牌，也不会同步成绩。</p>
-      <a href="https://codehs.com/integrations" rel="noreferrer">CodeHS 官方集成说明</a>
     </details>
   </main>
+  <script src="/codex-onboarding.js" defer></script>
   <script src="/agent-connections.js" defer></script>
 </body>
 </html>

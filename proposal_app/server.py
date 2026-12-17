@@ -740,7 +740,19 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/agents' and not is_post:
             if self.agent_access: raise Problem(403,'请由学生本人登录后管理 Agent 授权。')
             if user['role']!='student': raise Problem(403,'Agent Connections 仅限学生账号。')
-            rows=c.execute("SELECT a.id,a.name,a.created,a.last_used,a.verified_at,a.revoked,(SELECT json_group_array(DISTINCT value) FROM agent_tokens t,json_each(t.scopes) WHERE t.agent_id=a.id AND t.revoked IS NULL AND t.expires>?) AS scopes,(SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC",(time.time(),user['id'])).fetchall()
+            rows=c.execute("""
+                WITH valid AS (
+                    SELECT * FROM agent_tokens WHERE user_id=? AND resource=? AND revoked IS NULL AND expires>?
+                )
+                SELECT a.id,a.name,a.created,a.last_used,a.verified_at,a.revoked,
+                    (SELECT json_group_array(DISTINCT value) FROM valid t,json_each(t.scopes)
+                     WHERE t.agent_id=a.id AND t.kind='access' AND a.revoked IS NULL) AS scopes,
+                    EXISTS(SELECT 1 FROM valid t WHERE t.agent_id=a.id AND t.kind='refresh' AND a.revoked IS NULL) AS renewable,
+                    EXISTS(SELECT 1 FROM agent_authorizations z WHERE z.agent_id=a.id AND z.approved=1
+                           AND z.code_expires>?) AS pending,
+                    (SELECT COUNT(*) FROM agent_sync_grants g WHERE g.agent_id=a.id AND g.revoked IS NULL) AS sync_count
+                FROM agent_identities a WHERE a.user_id=? ORDER BY a.created DESC
+            """,(user['id'],self.server.agent_origin+'/mcp',time.time(),time.time(),user['id'])).fetchall()
             return [dict(r,scopes=json.loads(r['scopes'] or '[]')) for r in rows]
         sync_status_match=re.fullmatch(r'/api/agents/([A-Za-z0-9_-]+)/sync-status',path)
         if sync_status_match and not is_post:
@@ -951,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
                 summary['needs_review_count']=sum(1 for obj in (json.loads(r[0]) for r in c.execute('SELECT data FROM research_objects WHERE project_id=?',(item['id'],))) if obj.get('status')=='confirmed' and obj.get('needs_review'))
                 summary['last_choice']=next((r.get('decision_reason','') for r in reversed(item.get('quality',{}).get('records',[])) if r.get('kind')=='proposal' and r.get('decisions')), '')
                 cards.append(summary)
-            return dict(user=user,activities=activities,students=students,projects=cards)
+            return dict(user=user,activities=activities,students=students,projects=cards,agent_origin=getattr(self.server,"agent_origin",""))
         if path=="/api/activities" and is_post:
             assert_role(user,"teacher")
             required(b,["title","requirements","deadline"])
@@ -1271,6 +1283,9 @@ class Handler(BaseHTTPRequestHandler):
                 public=(ROOT.parent/'docs'/'agent.md') if path=='/agent.md' else (ROOT.parent/'skills'/'research-tutor'/'SKILL.md')
                 if not public.is_file(): raise Problem(404,'官方 Agent 接入说明不存在。')
                 content=public.read_text('utf-8')
+                if path=='/agent.md':
+                    script=(ROOT/'static'/'codex-bootstrap.mjs').read_bytes()
+                    content=content.replace('{{ORIGIN}}',self.server.agent_origin).replace('{{BOOTSTRAP_SHA256}}',hashlib.sha256(script).hexdigest())
                 if path.endswith('/SKILL.md') and getattr(self.server,'agent_origin',None):
                     content=content.replace('source: /skills/research-tutor/SKILL.md',f'source: {self.server.agent_origin}/skills/research-tutor/SKILL.md')
                 self.respond(200,content.encode('utf-8'),'text/markdown; charset=utf-8',{'Cache-Control':'public, max-age=300'})
@@ -1416,7 +1431,9 @@ def serve(path,port,host="127.0.0.1",demo=True,*,plugin_origin=None,plugin_packa
         agent_origin=f'http://127.0.0.1:{server.server_port}'
     if agent_origin:
         parsed=urlsplit(agent_origin)
-        if parsed.scheme not in ('https','http') or not parsed.netloc or parsed.path not in ('','/') or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        if (parsed.scheme not in ('https','http') or not parsed.hostname or parsed.path not in ('','/')
+                or not re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?/?',agent_origin)
+                or parsed.port == 0):
             server.server_close()
             raise ValueError('--agent-origin 必须是规范 HTTPS origin；本地开发可使用 loopback HTTP。')
         if remote and parsed.scheme!='https':

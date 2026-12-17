@@ -57,6 +57,12 @@ class AgentConnection(unittest.TestCase):
         return json.loads(response[2])
 
     def test_oauth_mcp_research_session_worksheet_and_sync_boundary(self):
+        guide = self.request("GET", "/agent.md")[2].decode()
+        self.assertIn(self.origin+"/mcp", guide)
+        script = self.request("GET", "/codex-bootstrap.mjs")[2]
+        self.assertIn(hashlib.sha256(script).hexdigest(), guide)
+        resource = self.json_body(self.request("GET", "/.well-known/oauth-protected-resource/mcp"))
+        self.assertEqual(resource["scopes_supported"], ["research:read", "research:write"])
         metadata = self.request("GET", "/.well-known/oauth-authorization-server")
         self.assertEqual(200, metadata[0])
         self.assertIn("none", self.json_body(metadata)["token_endpoint_auth_methods_supported"])
@@ -120,6 +126,10 @@ class AgentConnection(unittest.TestCase):
             body={"decision": "approve", "csrf":csrf,"scope_research:read": "on", "scope_research:write": "on"})
         self.assertEqual(200, approved[0], approved[2])
         self.assertIn("授权已完成".encode(), approved[2])
+        self.assertIn(b'http-equiv="refresh"',approved[2])
+        pending=self.json_body(self.request("GET","/api/agents",headers={"Cookie":cookie}))[0]
+        self.assertTrue(pending["pending"])
+        self.assertFalse(pending["verified_at"])
         self.assertIn("返回 Codex".encode(), approved[2])
         callback = html.unescape(re.search(rb'href="([^"]+)"', approved[2]).group(1).decode())
         code = parse_qs(urlsplit(callback).query)["code"][0]
@@ -166,7 +176,16 @@ class AgentConnection(unittest.TestCase):
         identity = json.loads(tools["result"]["content"][0]["text"])
         self.assertTrue(identity["identity_verified"])
         agents=self.json_body(self.request("GET","/api/agents",headers={"Cookie":cookie}))
+        self.assertFalse(agents[0]["pending"])
+        self.assertTrue(agents[0]["renewable"])
+        self.assertEqual(sorted(agents[0]["scopes"]), ["research:read", "research:write"])
         self.assertTrue(next(a for a in agents if a["id"]==identity["id"])["verified_at"])
+        other_login=self.request("POST", "/api/login", body={"username":"student2","password":"yanjiu123"})
+        self.assertEqual(200,other_login[0])
+        other_cookie=other_login[1]["set-cookie"].split(";",1)[0]
+        self.assertEqual([],self.json_body(self.request("GET","/api/agents",headers={"Cookie":other_cookie})))
+        self.assertIn(self.request("GET",f"/api/v2/projects/{project}/context",headers={"Cookie":other_cookie})[0],(403,404))
+        self.assertEqual(403,self.request("GET","/api/agents",headers=auth_header)[0])
         catalog,_=mcp({"jsonrpc":"2.0","id":22,"method":"tools/list"},transport_session)
         for tool in catalog["result"]["tools"]:
             self.assertNotIn(tool["name"],{"proposal_read_project","proposal_submit","proposal_review"})
@@ -399,6 +418,9 @@ class AgentConnection(unittest.TestCase):
         wrong_audience = self.request("POST", "/mcp", headers={"Authorization": "Bearer " + access,
             "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}, body={"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
         self.assertEqual(401, wrong_audience[0])
+        expired=next(a for a in self.json_body(self.request("GET","/api/agents",headers={"Cookie":cookie})) if a["id"]==agent_id)
+        self.assertEqual([], expired["scopes"])
+        self.assertTrue(expired["renewable"])
         self.assertEqual(401,self.request("GET","/api/home",headers=auth_header)[0])
         with closing(server.connect(self.db)) as conn, conn:
             conn.execute("UPDATE agent_tokens SET resource=? WHERE token_hash=?", (self.origin + "/mcp", token_hash))

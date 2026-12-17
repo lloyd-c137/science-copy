@@ -141,7 +141,7 @@ function craftMast() {
       '<div class="cf-section-heading cf-nav-text">研究工具</div>' +
       cfAccordion('student-tools', '进阶与连接', icon('book', 16),
         '<a class="cf-nav-subitem" href="/manage.html">' + icon('layers', 15) + '<span class="cf-nav-text">分支与申请</span></a>' +
-        '<a class="cf-nav-subitem" href="/agent-connections.html">' + icon('out', 15) + '<span class="cf-nav-text">Agent 连接</span></a>',
+        '<a class="cf-nav-subitem" href="/agent-connections.html">' + icon('out', 15) + '<span class="cf-nav-text">连接 Codex</span></a>',
         { defaultOpen: false });
   const collapseBtn = '<button type="button" class="cf-collapse-btn" data-action="toggle-sidebar" title="' + (collapsed ? '展开侧边栏' : '收起侧边栏') + '" aria-label="' + (collapsed ? '展开侧边栏' : '收起侧边栏') + '">' +
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -152,7 +152,7 @@ function craftMast() {
     '<div class="cf-sidebar-head">' + craftBrand() + collapseBtn + '</div>' +
     '<nav class="space-navigation" aria-label="主导航">' + navBody + '</nav>' +
     '<footer class="sidebar-account"><div>'+craftAvatar(state.user)+'<span class="cf-nav-text">'+esc(state.user.name)+'</span></div><div class="account-actions">'+
-    '<a class="text-btn" href="/settings.html">设置</a><a class="text-btn" href="/agent-connections.html">'+icon('out',16)+'<span>Agent</span></a>'+(p&&!teacher()?btn('reset-project',icon('trash',16)+'<span>清空</span>','text-btn reset-entry','title="清空当前项目"'):'')+btn('logout',icon('logout',16)+'<span>退出</span>','text-btn')+'</div></footer></aside>';
+    '<a class="text-btn" href="/settings.html">设置</a><a class="text-btn" href="/agent-connections.html">'+icon('out',16)+'<span>连接 Codex</span></a>'+(p&&!teacher()?btn('reset-project',icon('trash',16)+'<span>清空</span>','text-btn reset-entry','title="清空当前项目"'):'')+btn('logout',icon('logout',16)+'<span>退出</span>','text-btn')+'</div></footer></aside>';
 }
 function craftLogin() {
   return mast()+'<main id="main" class="login"><div class="login-docs" aria-hidden="true">'+

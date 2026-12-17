@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from mcp.server.auth.provider import (
     AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
@@ -220,8 +220,11 @@ def make_consent_handler(provider: Provider):
                 params["state"] = row["state"]
             callback = str(row["redirect_uri"]) + ("&" if "?" in row["redirect_uri"] else "?") + urlencode(params)
             result = "授权已完成" if decision == "approve" else "你已拒绝授权"
-            detail = "授权结果已准备好，请立即返回 Codex 完成连接。" if decision == "approve" else "拒绝结果已发送给 Codex。"
-            content = f'''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{result} · 开题手记</title><main style="font:16px system-ui;max-width:620px;margin:8vh auto;padding:28px;border:1px solid #ddd;border-radius:16px"><h1 role="status">{result}</h1><p>客户端：<b>{agent_name}</b></p><p>{detail}</p><p><a href="{html.escape(callback, quote=True)}" rel="noreferrer" style="display:inline-block;padding:10px 16px;border-radius:8px;background:#155eef;color:white;text-decoration:none">返回 Codex</a></p></main>'''
+            target = urlsplit(row["redirect_uri"])
+            auto = target.scheme == "http" and target.hostname in ("localhost", "127.0.0.1", "::1") and target.username is None
+            refresh = f'<meta http-equiv="refresh" content="1;url={html.escape(callback, quote=True)}">' if auto else ""
+            detail = "正在返回 Codex。若没有自动跳转，请点下方按钮。" if auto else "请返回客户端完成本次操作。"
+            content = f'''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{result} · 开题手记</title>{refresh}<main style="font:16px system-ui;max-width:620px;margin:8vh auto;padding:28px;border:1px solid #ddd;border-radius:16px"><h1 role="status">{result}</h1><p>客户端：<b>{agent_name}</b></p><p>{detail}</p><p><a href="{html.escape(callback, quote=True)}" rel="noreferrer" style="display:inline-block;padding:10px 16px;border-radius:8px;background:#155eef;color:white;text-decoration:none">返回 Codex</a></p></main>'''
             response = HTMLResponse(content, headers={"Cache-Control":"no-store", "Pragma":"no-cache",
                 "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
                 "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer"})
@@ -229,7 +232,8 @@ def make_consent_handler(provider: Provider):
             return response
 
         scopes = json.loads(row["scopes"])
-        scope_inputs = "".join(f'<label><input type="checkbox" name="scope_{html.escape(scope)}" checked> {html.escape(scope)}</label><br>' for scope in scopes)
+        labels = {"research:read":"查看我的研究任务和进度", "research:write":"协助记录和修改研究草稿"}
+        scope_inputs = "".join(f'<label><input type="checkbox" name="scope_{html.escape(scope)}" checked> {html.escape(labels.get(scope,scope))}</label><br>' for scope in scopes)
         login = "" if user else '''<form id="site-login"><label>教学网站账号<input name="username" autocomplete="username" required></label><label>密码<input name="password" type="password" autocomplete="current-password" required></label><button>登录后继续授权</button></form><p>密码只提交到此官方教学网站，不会交给 Agent。</p>'''
         display = html.escape(user["name"]) if user else "未登录"
         csrf = ""
@@ -326,6 +330,14 @@ def create_mcp_app(db_path, origin):
     app = server.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1", auth=auth_settings,
         token_verifier=ProviderTokenVerifier(provider), auth_server_provider=provider,
         custom_starlette_routes=[Route("/oauth/consent", make_consent_handler(provider), methods=["GET", "POST"])])
+    # The SDK advertises only required_scopes. Writing drafts is optional, so
+    # expose it for native first login without requiring it for read-only clients.
+    from mcp.server.auth.routes import create_protected_resource_routes
+    resource_routes = create_protected_resource_routes(
+        auth_settings.resource_server_url, [auth_settings.issuer_url], sorted(RESEARCH_SCOPES))
+    for route in resource_routes:
+        app.routes[:] = [r for r in app.routes if getattr(r, "path", None) != route.path]
+        app.routes.append(route)
     revoke_route = next((route for route in app.routes if getattr(route, "path", None) == "/revoke"), None)
     if revoke_route:
         async def public_client_revoke(request):

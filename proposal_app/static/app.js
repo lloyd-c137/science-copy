@@ -7,7 +7,6 @@ const state = {
   user: null,
   home: null,
   project: null,
-  agents: null,
   manageTab: null,
   manageProject: "",
   tab: "work",
@@ -175,30 +174,18 @@ async function signIn(username, password) {
   state.activity = "";
   await home();
 }
-async function refreshAgents() {
-  if (teacher()) return [];
-  try {
-    const rows = await api("agents");
-    state.agents = Array.isArray(rows) ? rows.filter(a => !a.revoked && a.verified_at && a.scopes.includes('research:read')) : [];
-  } catch {
-    state.agents = [];
-  }
-  return state.agents;
-}
 function agentOnboardingBanner() {
   if (state.tab !== "work") return "";
-  const connect = !teacher() && !state.agents?.length;
   return '<section class="sub-card tone-purple onboarding-banner"><strong>当前教学任务</strong>' +
     '<p>在教学工作台查看最新阶段要求、成果与审批记录。</p><div class="action-row">' +
     '<a class="btn-primary" href="/manage.html">进入教学工作台</a>' +
-    (connect ? '<a class="btn-secondary" href="/agent-connections.html">连接科研助理</a>' : '') + '</div></section>';
+    (!teacher() ? '<a class="btn-secondary" href="/agent-connections.html">首次使用与连接管理</a><span id="codex-state" class="hint" role="status"></span>' : '') + '</div></section>';
 }
 async function home() {
   state.home = await api("home");
   state.user = state.home.user;
   state.project = null;
   state.manageTab = null;
-  if (!teacher() && state.agents === null) refreshAgents().then(() => { if (!state.project) renderHome(); else if (state.tab === 'work') renderProject(); });
   const projects = state.home.projects || [];
   if (returnProjectId) {
     const target = returnProjectId;
@@ -251,7 +238,6 @@ async function openProject(projectId) {
   state.reviewDraft = null;
   state.reviewDraftStale = false;
   if (teacher()) await loadReviewDraft();
-  else if (state.agents === null) refreshAgents().then(() => { if (state.project?.id === projectId && state.tab === 'work') renderProject(); });
   renderProject();
 }
 const current = () =>
@@ -350,6 +336,12 @@ function renderProject() {
   app.innerHTML=mast()+'<main id="main" class="wrap project-page '+(teacher()?'teacher-page':'student-page')+'">'+craftProjectChrome(p)+
     '<div class="tab-body'+(previousTab&&previousTab!==state.tab?' tab-enter':'')+'" id="tab-body" data-view="'+esc(state.tab)+'">'+agentOnboardingBanner()+body+((isResearch()?state.tab==='research':['work','card','research'].includes(state.tab))?qualityView(p):'')+(isResearch()&&state.tab==='research'?projectVersionHistory(p):'')+'</div></main>';
   if(previousTab&&previousTab!==state.tab)window.scrollTo(0,0);
+  if (!teacher() && state.tab==='work') {
+    const title=document.getElementById('codex-state');
+    CodexStart.watch(async()=>{
+      if (title?.isConnected) title.textContent='Codex · '+await api('agents').then(CodexStart.status).catch(()=> '暂时无法核验');
+    });
+  }
   celebrateStage();
 }
 function workView() {
@@ -386,7 +378,7 @@ function workView() {
       (p.status === "review" ? btn("review", "审阅开题卡") : "");
   else if (isCurrent && !reviewed && p.status !== "review")
     controls =
-      btn("launch", "去 Codex 讨论 " + icon("out", 16), "primary") +
+      btn("launch", "在 Codex 中开始 " + icon("out", 16), "primary") +
       btn("edit", "写进展");
   else controls = btn("tab", "查看开题项目卡", "secondary", 'data-key="card"');
   const draft = readDraft(num);
@@ -396,7 +388,7 @@ function workView() {
     const heading = waiting ? "开题卡已提交，等待老师审阅" : names[num - 1];
     const action = starting ? "生活里的观察、喜欢的学科，或老师给的方向，都可以作为起点。" : p.next_action || s.goal;
     const primary = isCurrent && !reviewed && !waiting
-      ? (num === 6 ? btn("edit", "核对并提交老师审阅", "primary") + btn("launch", "请AI教练帮忙 " + icon("out", 16), "text-link") : btn("launch", (starting ? "跟AI教练开始讨论" : "继续跟AI教练讨论") + " " + icon("out", 16), "primary") + btn("edit", draft ? "继续填写草稿" : "整理讨论成果", "text-link"))
+      ? (num === 6 ? btn("edit", "核对并提交老师审阅", "primary") + btn("launch", "请AI教练帮忙 " + icon("out", 16), "text-link") : btn("launch", "在 Codex 中开始 " + icon("out", 16), "primary") + btn("edit", draft ? "继续填写草稿" : "整理讨论成果", "text-link"))
       : controls;
     const feedback = recentFeedback ? '<div class="next"><strong>老师的批注</strong><p>' + esc(recentFeedback.text) + '</p>' + btn("tab", "回应老师", "text-link", 'data-key="feedback"') + '</div>' : '';
     return '<div class="focus-work"><section class="panel focus-task">' + stageStrip() + '<span class="eyebrow">' +
@@ -1194,9 +1186,10 @@ function workspaceDialog(continueAfter=false) {
   const w=state.project.workspace || {};
   dialog('设置课题文件夹', '<p class="workspace-intro">成果、文献和讨论记录将保存在这个文件夹。</p><form data-form="workspace" data-continue="'+(continueAfter?'yes':'no')+'"><label>存放位置<input name="parent" value="'+esc(w.recommended || '')+'" required autocomplete="off" spellcheck="false"></label><div class="workspace-choose">'+btn('pick-folder','选择其他文件夹…','text-link')+'</div><div class="workspace-preview"><span>将创建</span><strong>'+esc(w.folder_name || '我的研究项目')+'</strong><small>各阶段共用此文件夹。若重名，系统会自动加编号。</small></div><p class="error" role="alert"></p><button type="submit" class="primary">'+(continueAfter?'保存位置，开始讨论':'保存位置')+'</button></form>');
 }
-async function launchDialog() {
-  const verified = (await refreshAgents()).length > 0;
-  location.assign(teacher() || verified ? '/manage.html' : '/agent-connections.html');
+function launchDialog(button) {
+  if (teacher()) return location.assign('/manage.html');
+  if (!button) return location.assign('/agent-connections.html');
+  CodexStart.workspace(button,state.home?.agent_origin,state.project?.id);
 }
 async function launchPluginDialog() {
   const project = state.project, user = state.user.id;
@@ -1726,7 +1719,6 @@ async function onAction(el) {
       state.step = state.project.current_step;
       state.tab = milestone?.kind === "submitted" ? "card" : "work";
       renderProject();
-      if (milestone?.kind !== "submitted") await launchDialog();
       break;
     }
     case "step":
@@ -1746,7 +1738,7 @@ async function onAction(el) {
       break;
     case "launch":
     case "prompt":
-      await launchDialog();
+      launchDialog(el);
       break;
     case "version":
       await versionDialog(el.dataset.version);
