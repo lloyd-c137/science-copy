@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
         thread = threading.Thread(target=service.serve_forever, daemon=True)
         thread.start()
         try:
-            for route in ('/healthz','/readyz','/manage.html','/agent.md','/skills/research-tutor/SKILL.md',
+            for route in ('/healthz','/readyz','/manage.html','/agent-connections.html','/codex-onboarding.js','/codex-bootstrap.mjs','/agent.md','/skills/research-tutor/SKILL.md',
                           '/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource/mcp','/api/me'):
                 for attempt in range(20):
                     try:

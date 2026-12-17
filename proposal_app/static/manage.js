@@ -21,11 +21,10 @@ let user,home,project,ctx,branch;
 async function start(){try{const me=await api('me');if(me.demo)document.querySelector('h1').textContent+=' · 合成演示';user=me.user;if(!user)return login();who.textContent=`${user.name} · ${STATUS_MAP[user.role]?.[1]||user.role}`;home=await api('home');await render()}catch(e){note.textContent=e.message;login()}}
 function login(){root.innerHTML=form('登录',field('username','账号')+field('password','密码','','password'),'login','登录')}
 async function render(){if(user.role==='administrator')return admin();if(user.role==='teacher')return teacher();return student()}
-function agentBanner(role,connected=false){
+function agentBanner(role){
   if(role==='teacher')return '<section class="sub-card tone-purple"><strong>教师工作台</strong><p>核对活动阶段和工作簿，选择学生后查看申请与成果。驳回时请写明理由和修改建议。</p><a href="/">发布活动或查看学生项目</a></section>';
   if(role==='administrator')return '<section><strong>配置教学关系</strong><p>先创建教师和学生账号，教师发布活动后再分配成员。</p></section>';
-  if(connected)return '<a class="site-back" href="/agent-connections.html">管理科研助理</a>';
-  return '<section class="sub-card tone-purple"><div class="card-head"><strong>从当前任务开始</strong><a class="btn-secondary" href="/agent-connections.html">连接或检查 Codex</a></div><p>先看阶段要求，记录自己的观察和选择。需要讨论时连接科研助理。确认准备好后，由你提交申请。</p></section>';
+  return '<div class="card-head"><strong id="codex-state">正在核对连接…</strong><a class="site-back" href="/agent-connections.html">首次使用与连接管理</a></div>';
 }
 async function admin(){
   const [users,rows]=await Promise.all([api('v2/admin/users'),api('v2/admin/assignments')]);
@@ -115,20 +114,27 @@ async function editTemplate(id,rows){const t=rows.find(x=>x.id===id),f=document.
 async function editSkill(id){const s=await api(`v2/skills/${encodeURIComponent(id)}`),f=document.querySelector('[data-submit=skill]');f.elements.name.value=s.name;f.elements.description.value=s.description;f.elements.content.value=s.content;f.elements.references.value=JSON.stringify(s.references||[],null,2);f.elements.stage_ids.value=s.stage_ids?.join(',')||'';f.dataset.id=s.id;f.dataset.version=s.version;f.querySelector('button').textContent='保存新版本';f.scrollIntoView({behavior:'smooth',block:'nearest'})}
 async function student(){
   const projects=home.projects||[];
-  const agents=await api('agents').catch(()=>[]);
-  const banner=agentBanner('student',agents.some(a=>!a.revoked&&a.verified_at&&a.scopes.includes('research:read')));
+  const banner=agentBanner('student');
+  async function check(){
+    const title=document.querySelector('#codex-state');
+    if(title)title.textContent='Codex · '+await api('agents').then(CodexStart.status).catch(()=> '暂时无法核验');
+  }
+  CodexStart.watch(check);
   if(!projects.length){root.innerHTML=banner+'<section><p>当前账号没有已关联的研究项目。</p></section>';return}
   root.innerHTML=banner+`<section><label>研究项目<select id="project">${projects.map(p=>`<option value="${esc(p.id)}">${esc(p.title||p.id)}</option>`).join('')}</select></label></section><div id="student-work"></div>`;
   document.querySelector('#project').onchange=loadStudent;await loadStudent();
 }
 async function loadStudent(){
-  project=document.querySelector('#project').value;ctx=await api(`v2/projects/${encodeURIComponent(project)}/context`);
+  const selectedProject=document.querySelector('#project').value;
+  const context=await api(`v2/projects/${encodeURIComponent(selectedProject)}/context`);
+  if(document.querySelector('#project')?.value!==selectedProject)return;
+  project=selectedProject;ctx=context;
   const box=document.querySelector('#student-work');
   box.innerHTML=ctx.branches.map(b=>`
     <section>
       <div class="card-head"><h2>${esc(b.name)}</h2>${badge(b.status)}</div>
       <div class="action-row" style="margin-top:0;margin-bottom:12px">
-        ${b.status==='ACTIVE'&&b.stages.some(s=>s.stage===b.current_stage&&s.status==='IN_PROGRESS')?`<button class="btn-primary" data-coach="${esc(b.id)}">复制分支指令给 Codex</button>`:''}
+        ${b.status==='ACTIVE'&&b.stages.some(s=>s.stage===b.current_stage&&s.status==='IN_PROGRESS')?`<button class="btn-primary" data-coach="${esc(b.id)}">在 Codex 中开始</button>`:''}
         <button class="btn-secondary" data-branch="${esc(b.id)}">查看此分支</button>
         ${b.status==='ARCHIVED'?`<button class="btn-secondary" data-history="${esc(b.id)}">查看分支研究历史</button>`:''}
       </div>
@@ -180,7 +186,7 @@ async function loadStudent(){
   box.querySelector('[data-submit=fork]').onsubmit=async e=>{e.preventDefault();try{await api(`v2/projects/${encodeURIComponent(project)}/branches`,{...Object.fromEntries(new FormData(e.target)),source_branch:document.querySelector('#branch').value});note.textContent='新分支申请已提交。';await loadStudent()}catch(err){note.textContent=err.message}};
   box.querySelectorAll('[data-branch]').forEach(b=>b.onclick=()=>{document.querySelector('#branch').value=b.dataset.branch;branch=b.dataset.branch;loadWorksheets()});
   box.querySelectorAll('[data-history]').forEach(b=>b.onclick=async()=>{try{const card=await api(`projects/${encodeURIComponent(project)}?branch_id=${encodeURIComponent(b.dataset.history)}`);const panel=document.querySelector('#sheet-area');panel.innerHTML=`<section><h2>已存档分支 · 只读研究历史</h2><pre>${esc(JSON.stringify({objects:card.research?.objects||[],links:card.research?.links||[],deliverables:card.research?.deliverables||[],events:card.research?.events||[]},null,2))}</pre></section>`}catch(err){note.textContent=err.message}});
-  box.querySelectorAll('[data-coach]').forEach(b=>b.onclick=async()=>{const instruction=`${location.origin}/agent.md\n\n请连接我的研究项目：${project}，分支：${b.dataset.coach}。先读取当前上下文并确认当前阶段；不要代替我提交正式申请或审批。`;try{await navigator.clipboard.writeText(instruction);note.textContent='已复制当前分支指令，请发给 Codex。已核验的助理可继续讨论。'}catch{note.textContent='请使用 Agent Connections 页面中的官方接入指令；当前项目编号：'+project+'，分支：'+b.dataset.coach}});
+  box.querySelectorAll('[data-coach]').forEach(b=>b.onclick=()=>CodexStart.workspace(b,home.agent_origin,selectedProject,b.dataset.coach));
   if(branch)await loadWorksheets();
 }
 async function loadWorksheets(){

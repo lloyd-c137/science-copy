@@ -4,6 +4,8 @@
 
 项目组新成员先读[上手指南](docs/team-onboarding.md)，按软件开发者、网站部署者或测试反馈者的角色开始。
 
+学生登录后，点击 **在 Codex 中开始**，发送预填消息，按提示确认授权。已接入的学生可从研究分支直接继续。参见[首次使用与连接恢复](docs/codex-start.md)。
+
 ## 本地启动
 
 在仓库根目录运行，需 Python 3.12（网站最低支持 3.10）。
@@ -35,7 +37,7 @@ python -m pip install -r proposal_app/requirements-agent.txt
 AGENT_PUBLIC_ORIGIN=https://research.example.edu python -m proposal_app.server --db /srv/research.sqlite3 --host 0.0.0.0 --port 8767 --no-demo --agent-origin "$AGENT_PUBLIC_ORIGIN"
 ```
 
-OAuth issuer/resource 以 `--agent-origin` 为准，不信任 Host 或转发头。TLS 应由受信任的反向代理提供，并将 `/mcp`、OAuth discovery/authorization/token 路径代理到同一个应用端口。学生在官方授权页同意后，可从学生工作台的 **Agent Connections** 查看、管理或撤销授权。数据库启动迁移只增加 Agent/OAuth/Research Session 表，不转换旧绑定为 Agent 身份，也不改动研究记录及历史对话。
+OAuth issuer/resource 以 `--agent-origin` 为准，不信任 Host 或转发头。TLS 应由受信任的反向代理提供，并将 `/mcp`、OAuth discovery/authorization/token 路径代理到同一个应用端口。学生在官方授权页同意后，可从学生工作台的 **首次使用与连接管理** 查看、管理或撤销授权。数据库启动迁移只增加 Agent/OAuth/Research Session 表，不转换旧绑定为 Agent 身份，也不改动研究记录及历史对话。
 
 ## v2 数据迁移
 

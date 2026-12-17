@@ -96,6 +96,7 @@ api('me').then(res => {
     return;
   }
   currentUser = res.user;
+  document.getElementById("codex-settings").hidden = currentUser.role !== "student";
   form.elements.name.value = res.user.name || '';
   selectedAvatar = res.user.avatar || 'tone:violet';
   fields.disabled = false;

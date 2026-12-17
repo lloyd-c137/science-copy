@@ -2,46 +2,56 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const api=async(path,body)=>{const r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',credentials:'same-origin',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||`请求失败 ${r.status}`);return d};
 let projects=[];
 function setStatus(msg,state=''){const el=$('#status');el.textContent=msg||'';if(state)el.dataset.state=state;else delete el.dataset.state;}
-let loading=false, signature='', watching=false;
+let loading=false, signature='', message='';
+const label=CodexStart.label;
 const usable=a=>!a.revoked && a.scopes.includes('research:read');
-const label=a=>a.revoked?'已撤销':!usable(a)?'授权未生效或已失效':!a.verified_at?'已授权，待核验':a.scopes.includes('research:write')?'身份已核验':'身份已核验 · 只读';
-function guide(title,help,action='进入教学工作台'){
+function guide(title,help,button='',go='进入教学工作台'){
   $('#state').textContent=title;
   $('#help').textContent=help;
-  $('#go').textContent=action;
+  $('#go').textContent=go;
+  $('#go').hidden=false;
+  $('#launch').hidden=!button;
+  $('#launch').textContent=button;
+  $('#copy').disabled=!button;
 }
 async function load(quiet=false){
   if(loading)return;
   loading=true;
   $('#retry').disabled=true;
-  if(!quiet)guide('正在核对账号…','请稍候');
   try{
     const {user,demo}=await api('me');
-    $('h1').textContent=demo?'连接科研助理 · 合成演示':'连接科研助理';
-    watching=user?.role==='student';
-    if(!watching){
+    $('h1').textContent='与 AI 导师讨论'+(demo?' · 合成演示':'');
+    if(user?.role!=='student'){
       signature='';
-      $('#setup').hidden=$('#connections').hidden=true;
+      $('#connections').hidden=true;
       $('#agents').replaceChildren();
-      if(!user)guide('请先登录','登录学校分配的开题手记账号后，工作台将显示适用的下一步。','去登录');
-      else if(user.role==='teacher')guide('教师工作台','无需学生授权。先核对活动、阶段和任务要求，再选择学生查看成果与审批。','进入教学管理');
-      else guide('管理员工作台','请先设置教师、学生和活动关联。科研助理仅限学生授权。','管理账号');
+      $('#request').replaceChildren();
+      if(!user)guide('请先登录','请使用学校分配的学生账号。','','去登录');
+      else if(user.role==='teacher')guide('教师工作台','无需学生授权。可直接查看学生成果与审批记录。','','进入教学管理');
+      else guide('管理员工作台','请先设置教师、学生和活动关联。','','管理账号');
       return;
     }
-    const rows=await api('agents');
-    const key=JSON.stringify([user.id,rows.map(a=>[a.id,label(a),a.sync_count])]);
+    const [rows,home,health]=await Promise.all([api('agents'),api('home'),fetch('/readyz',{cache:'no-store'}).catch(()=>null)]);
+    if(home.user.id!==user.id)throw Error();
+    projects=home.projects||[];
+    const state=CodexStart.status(rows);
+    const key=JSON.stringify([user.id,rows.map(a=>[a.id,label(a),a.sync_count]),health?.ok,home.agent_origin,projects.length]);
     if(quiet && signature===key)return;
-    projects=(await api('home')).projects||[];
-    const verified=rows.some(a=>usable(a)&&a.verified_at);
-    const writable=rows.some(a=>usable(a)&&a.verified_at&&a.scopes.includes('research:write'));
-    $('#setup').hidden=$('#connections').hidden=false;
-    $('#setup').open=!verified;
-    $('#instruction').textContent='请读取并遵循 '+location.origin+'/agent.md，连接开题手记并调用 proposal_agent_status 核验身份与权限。';
-    if(verified)guide(writable?'身份已核验':'身份已核验 · 只读',
-      (writable?'可请助理协助整理草稿。':'如需保存草稿，请重新授权写入。')+
-      (projects.length?'在工作台选择项目，复制当前分支指令。':'请老师先分配研究项目。')+'撤销将同时停用该助理的对话同步。');
-    else if(rows.some(usable))guide('已授权，待核验','请让 Codex 调用 proposal_agent_status，然后重新检查。');
-    else guide(rows.length?'连接需要恢复':'开始第一次研究','可以直接在工作台记录想法。需要 AI 辅导时，按下面的步骤连接。');
+    const connected=state.startsWith('已连接');
+    const reconnect=['授权已撤销','授权已过期','权限不足'].includes(state);
+    try{
+      message=CodexStart.instruction(home.agent_origin);
+      if(!health?.ok)guide('连接服务暂时不可用','请稍后重新检查。你仍可在教学工作台查看成果。');
+      else if(connected){
+        guide(state, state.includes('只读')?'可继续讨论。如需保存草稿，请在 Codex 中重新授权写入。':
+          projects.length?'发送预填消息，从工作台已保存的研究进度继续。':'暂时没有任务，请联系教师分配项目。','在 Codex 中继续 ↗');
+        if(signature!==key)$('#request').replaceChildren();
+      }else if(reconnect)guide(state,'请重新连接，已保存的研究成果会保留。','重新连接 Codex ↗');
+      else guide(state,state==='尚未连接'?'发送预填消息，按提示确认授权，即可开始科研讨论。':'请回到 Codex 完成连接，然后在此重新检查。','在 Codex 中开始 ↗');
+    }catch{
+      guide('无法确认学校网址','请从学校提供的开题手记网址重新进入。');
+    }
+    $('#connections').hidden=!rows.length;
     signature=key;
     $('#agents').innerHTML=rows.length?rows.map(a=>`
       <article class="sub-card agent-card" data-agent="${esc(a.id)}">
@@ -55,14 +65,14 @@ async function load(quiet=false){
           <div><dt>授权范围</dt><dd>${esc(a.scopes.join('、')||'当前无有效权限')}</dd></div>
         </dl>
         <div class="sync sync-box" aria-live="polite">${a.revoked?'已停用同步':'正在读取同步状态…'}</div>
-        ${a.revoked?'':`<div class="action-row"><button type="button" class="btn-secondary" data-enable-sync="${esc(a.id)}">${a.sync_count?'重新设置 Codex 同步授权':'单独启用 Codex 对话同步'}</button><button type="button" class="btn-danger" data-revoke="${esc(a.id)}">撤销 Agent 授权</button></div>`}
-      </article>`).join(''):'<p class="hint">尚未连接 Agent。复制上方接入指令在你的 Agent 中完成授权即可显示在这里。</p>';
-    for(const a of rows.filter(x=>!x.revoked))await renderSync(a);
+        ${a.revoked?'':`<div class="action-row"><button type="button" class="btn-secondary" data-enable-sync="${esc(a.id)}">${a.sync_count?'重新设置 Codex 同步授权':'单独启用 Codex 对话同步'}</button><button type="button" class="btn-danger" data-revoke="${esc(a.id)}">撤销授权</button></div>`}
+      </article>`).join(''):'<p class="hint">暂无授权。</p>';
     wire(rows);
+    if($('#connections').open)refreshSync();
   }catch{
     signature='';
-    watching=false;
-    $('#setup').hidden=$('#connections').hidden=true;
+    $('#request').replaceChildren();
+    $('#connections').hidden=true;
     $('#agents').replaceChildren();
     guide('暂时无法核验','请检查网络及登录状态，稍后点击“重新检查”。授权记录保留在服务器。');
   }finally{
@@ -70,6 +80,12 @@ async function load(quiet=false){
     $('#retry').disabled=false;
   }
 }
+function refreshSync(){
+  for(const card of document.querySelectorAll('[data-agent]')){
+    if(card.querySelector('[data-revoke]') && !card.querySelector('[data-hook-copy]'))renderSync({id:card.dataset.agent});
+  }
+}
+$('#connections').ontoggle=()=>{if($('#connections').open)refreshSync()};
 function hookInstructions(origin,token){
   const homeShell='${CODEX_HOME:-$HOME/.codex}',command=`python3 "${homeShell}/hooks/science-copy-sync/codex_sync_hook.py"`,hooks={hooks:{SessionStart:[{hooks:[{type:'command',command,timeout:60}]}],Stop:[{hooks:[{type:'command',command,timeout:60}]}],SessionEnd:[{hooks:[{type:'command',command,timeout:60}]}]}};
   return `一、将以下 JSON 保存到 $CODEX_HOME/science-copy-sync.json（默认 ~/.codex/science-copy-sync.json），文件权限设为仅本人可读写：\n${JSON.stringify({origin,sync_token:token},null,2)}\n\n二、下载最小 Codex Hook（不需要 ZIP）：\nmkdir -p "${homeShell}/hooks/science-copy-sync"\ncurl -fsS "${origin}/downloads/codex-sync-hook.py" -o "${homeShell}/hooks/science-copy-sync/codex_sync_hook.py"\ncurl -fsS "${origin}/downloads/pilot-history.py" -o "${homeShell}/hooks/science-copy-sync/pilot_history.py"\n\n三、把这三个事件合并到现有 $CODEX_HOME/hooks.json 的 hooks 对象中（保留已有配置）：\n${JSON.stringify(hooks,null,2)}\n\n只有在希望同步的教学对话中发送单独一行“开题手记同步授权”才会登记该会话；学生在本页为该会话选择项目、活动分支与当前阶段并批准后，Hook 才同步可见消息。Stop Hook 按服务端回执游标增量补传；会话结束后，已结束阶段之外的历史范围必须由学生在网页明确确认。按 Codex 原始消息 ID 去重。不要把同步令牌发给 Agent。`;
@@ -153,16 +169,15 @@ async function enableSync(button){
     box.insertAdjacentHTML('afterbegin',`<section class="sub-card tone-purple"><div class="card-head"><h3>Codex Hook 一次性设置说明</h3><span class="status pending">仅显示一次</span></div><p>同步令牌只显示这一次；它只能登记会话，并在学生逐个批准后上传对应会话。</p><pre class="code-block" data-hook-copy></pre><div class="action-row"><button type="button" class="btn-primary" data-copy-hook>复制设置说明</button></div></section>`);
     box.querySelector('[data-hook-copy]').textContent=text;
     box.querySelector('[data-copy-hook]').onclick=async()=>{try{await navigator.clipboard.writeText(text);setStatus('已复制 Hook 设置说明。','success');}catch{setStatus('无法访问剪贴板，请在本页手动复制设置说明。','error');}};
-    button.disabled=true;button.textContent='同步 Hook 已启用';
+    button.disabled=true;button.textContent='已生成同步设置说明';
   }catch(e){setStatus(e.message,'error');}
 }
 function wire(rows){
   for(const b of document.querySelectorAll('[data-revoke]'))b.onclick=async()=>{if(!confirm('撤销后，这个 Agent 的所有令牌和已授权对话同步立即失效。'))return;try{await api(`agents/${encodeURIComponent(b.dataset.revoke)}/revoke`,{});setStatus('Agent 授权已撤销。','success');await load();}catch(e){setStatus(e.message,'error');}};
   for(const b of document.querySelectorAll('[data-enable-sync]'))b.onclick=()=>enableSync(b);
 }
-$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#instruction').textContent);setStatus('已复制官方接入指令。','success');}catch{setStatus('无法访问剪贴板，请手动复制上方内容。','error');}};
+$('#copy').onclick=()=>CodexStart.copyText(message,$('#copied'));
+$('#launch').onclick=()=>CodexStart.launch(message,$('#request'));
 $('#retry').onclick=()=>load();
-window.addEventListener('focus',()=>load(true));
-window.addEventListener('pageshow',event=>{if(event.persisted)load()});
-setInterval(()=>{if(watching&&!document.hidden&&!document.querySelector('[data-hook-copy]'))load(true)},10000);
-load();
+CodexStart.watch(()=>{if(!document.querySelector('[data-hook-copy]'))load(true)});
+if(location.hash==='#setup')$('#setup').open=true;

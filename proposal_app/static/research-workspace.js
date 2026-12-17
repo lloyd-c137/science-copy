@@ -117,7 +117,7 @@ function researchTaskView(){
   const canReview=active&&researchWritable()&&s.number!==6&&hasStageReviewContent();
   const needsChoice=canReview&&review?.prepared&&(researchPendingChoices().length>0||!review.confirmed);
   const starting = s.number === 1 && p.version === 1;
-  const discussionLabel = starting ? '跟AI教练开始讨论' : '继续跟AI教练讨论';
+  const discussionLabel = '在 Codex 中开始';
   const emphasizeReview = needsChoice && !starting;
   const awaitingSubmit=active&&s.number===6&&researchWritable();
   const controls=awaitingSubmit?btn('research-progress','核对并提交老师审阅','primary'):

@@ -18,3 +18,6 @@ docs/开题手记.html
 *.key
 Thumbs.db
 .DS_Store
+
+# Local browser evidence may contain user data.
+/output/playwright/
